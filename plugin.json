@@ -1,0 +1,17 @@
+{
+  "name": "context-monitor",
+  "displayName": "Context Monitor",
+  "version": "1.5.1",
+  "description": "实时监控 Antigravity 会话上下文窗口大小、Prompt Cache 命中率与增长趋势，支持 24h/7天/30天/全部历史 Token 与费用统计、各模型输出速率测算、一键防失忆新会话接力、Codex MCP 对话查看及 GitHub 在线更新。",
+  "homepage": "https://github.com/eeGinSmoke/antigravity-sidebar",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/eeGinSmoke/antigravity-sidebar"
+  },
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "帮我看看当前会话的上下文增长情况",
+    "请把当前会话整理成高保真交接备忘录写入 scratch/handoff-memo.md",
+    "准备执行 /compact，帮我总结当前核心决策和待办"
+  ]
+}

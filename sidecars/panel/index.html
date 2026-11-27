@@ -1,0 +1,716 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Context Monitor</title>
+  <link rel="stylesheet" href="/styles.css" />
+  <script src="/preload.js"></script>
+</head>
+<body>
+  <div id="app" class="shell">
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-icon" id="live-pill" title="Context Monitor · LIVE（每 1.5 秒自动同步本地日志）">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" aria-hidden="true">
+            <path d="M5 17a8 8 0 1 1 14 0" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" opacity="0.32"/>
+            <path d="M5 17a8 8 0 0 1 11.4-7.2" stroke="var(--cm-accent)" stroke-width="2.2" stroke-linecap="round"/>
+            <circle cx="12" cy="15" r="2" fill="var(--cm-accent)"/>
+          </svg>
+          <span class="live-dot brand-live-dot" aria-hidden="true"></span>
+        </span>
+      </div>
+      <nav class="tab-switch" role="tablist" aria-label="视图切换">
+        <button class="tab-btn active" role="tab" aria-selected="true" data-tab="overview">监控</button>
+        <button class="tab-btn" role="tab" aria-selected="false" data-tab="stats">统计</button>
+        <button class="tab-btn" role="tab" aria-selected="false" data-tab="codex">
+          <span>Codex</span>
+          <span class="tab-badge hidden" id="tab-codex-badge">0</span>
+        </button>
+        <button class="tab-btn" role="tab" aria-selected="false" data-tab="handoff">接力</button>
+        <button class="tab-btn" role="tab" aria-selected="false" data-tab="settings">
+          <span>设置</span>
+          <span class="tab-update-dot hidden" id="tab-settings-dot" title="发现插件新版本"></span>
+        </button>
+      </nav>
+    </header>
+
+    <main class="content">
+      <!-- OVERVIEW TAB -->
+      <section id="tab-overview" class="tab-pane active">
+        <div id="empty-state" class="card empty-card hidden">
+          <div class="empty-icon">◎</div>
+          <div class="empty-title">等待本会话产生首次模型调用</div>
+          <div class="empty-desc">发送一条消息后，这里会实时读取本地 <code>transcript.jsonl</code>，展示真实上下文占用、Cache 命中率和压缩预警。</div>
+          <button class="btn ghost small" id="btn-open-settings-empty">先配置窗口上限与提醒</button>
+        </div>
+
+        <div id="monitor-body" class="stack">
+          <!-- Hero Gauge Card -->
+          <div class="card hero-card" id="hero-card">
+            <div class="hero-top">
+              <div class="gauge-wrap">
+                <svg class="gauge-svg" viewBox="0 0 180 120" aria-label="上下文占用仪表盘">
+                  <defs>
+                    <linearGradient id="gauge-grad-normal" x1="0%" y1="100%" x2="100%" y2="0%">
+                      <stop offset="0%" stop-color="#10b981"/>
+                      <stop offset="100%" stop-color="#38bdf8"/>
+                    </linearGradient>
+                    <linearGradient id="gauge-grad-warning" x1="0%" y1="100%" x2="100%" y2="0%">
+                      <stop offset="0%" stop-color="#f59e0b"/>
+                      <stop offset="100%" stop-color="#fb923c"/>
+                    </linearGradient>
+                    <linearGradient id="gauge-grad-critical" x1="0%" y1="100%" x2="100%" y2="0%">
+                      <stop offset="0%" stop-color="#f43f5e"/>
+                      <stop offset="100%" stop-color="#fb7185"/>
+                    </linearGradient>
+                  </defs>
+                  <path id="gauge-track" class="gauge-track" fill="none" stroke-width="11" stroke-linecap="round"/>
+                  <path id="gauge-fill" class="gauge-fill" fill="none" stroke-width="11" stroke-linecap="round"/>
+                  <line id="gauge-cap-tick" class="gauge-tick hidden" stroke-width="2.5" stroke-linecap="round"/>
+                </svg>
+                <div class="gauge-center">
+                  <div class="gauge-pct" id="gauge-pct">0.0%</div>
+                  <div class="gauge-ratio" id="gauge-ratio">0 / 512K</div>
+                </div>
+              </div>
+
+              <div class="hero-meta">
+                <div class="status-badge" id="status-badge">状态健康</div>
+                <button class="model-chip" id="model-chip" title="点击调整当前模型上下文上限">
+                  <span class="model-name" id="model-name">--</span>
+                  <span class="model-edit-hint">改上限</span>
+                </button>
+                <div class="hero-kv">
+                  <div class="kv-row">
+                    <span class="kv-label">窗口剩余</span>
+                    <span class="kv-val" id="kv-remaining">--</span>
+                  </div>
+                  <div class="kv-row" id="kv-cap-row">
+                    <span class="kv-label">工作水位</span>
+                    <span class="kv-val" id="kv-cap">--</span>
+                  </div>
+                  <div class="kv-row">
+                    <span class="kv-label">上限来源</span>
+                    <span class="kv-sub" id="kv-source">--</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Stacked Segmented Bar -->
+            <div class="bar-section">
+              <div class="bar-track" id="bar-track">
+                <div class="bar-seg seg-cached" id="bar-cached" style="width:0%"></div>
+                <div class="bar-seg seg-new" id="bar-new" style="width:0%"></div>
+                <div class="bar-marker hidden" id="bar-cap-marker" title="工作水位警戒线"></div>
+              </div>
+              <div class="bar-legend">
+                <span class="legend-item"><i class="dot dot-cached"></i>缓存 <strong id="leg-cached">0</strong></span>
+                <span class="legend-item"><i class="dot dot-new"></i>新增 <strong id="leg-new">0</strong></span>
+                <span class="legend-item" id="leg-cap-wrap"><i class="dot dot-cap"></i>水位 <strong id="leg-cap">200K</strong></span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Manual Compact & Quick Handoff Assistant Card -->
+          <div class="card compact-card" id="compact-card">
+            <div class="compact-head">
+              <div class="compact-title" id="compact-title">压缩与接力助手</div>
+              <button class="link-btn" id="btn-go-handoff" title="前往接力页切换模型、查看完整 Prompt 或生成备忘录">高级接力 ↗</button>
+            </div>
+            <div class="compact-desc hidden" id="compact-desc"></div>
+            <div class="quick-handoff-row">
+              <input
+                type="text"
+                id="quick-next-task"
+                class="quick-task-input"
+                placeholder="附带下一步指令（选填，留空先出确认单 · Ctrl+Enter 直发）"
+                autocomplete="off"
+              />
+            </div>
+            <div class="compact-actions">
+              <button class="btn primary small" id="btn-quick-handoff">🚀 一键接力</button>
+              <button class="btn ghost small" id="btn-copy-compact">复制 /compact</button>
+              <button class="btn ghost small" id="btn-toggle-template">要点</button>
+            </div>
+            <div id="quick-handoff-result" class="quick-result-row hidden">
+              <span id="quick-result-text">✅ 新会话已创建</span>
+              <button class="link-btn" id="btn-quick-jump">立即切换 →</button>
+            </div>
+            <div class="template-box hidden" id="template-box">
+              <label class="field-label" for="compact-template-input">附带在 <code>/compact</code> 后的保留提示词（自动保存）</label>
+              <textarea id="compact-template-input" rows="2" placeholder="例如：保留当前目标、关键决策、已改文件路径和待办清单"></textarea>
+              <div class="template-foot">
+                <span class="hint-text">先在输入框选 <code>/compact</code> 菜单再粘贴此段要点</span>
+                <button class="btn ghost small" id="btn-copy-template-only">仅复制要点</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- 2x2 Telemetry Grid -->
+          <div class="metrics-grid">
+            <div class="card metric-tile" id="tile-cache">
+              <div class="metric-head">
+                <div class="metric-label">Cache 命中率</div>
+                <span class="cache-miss-pill hidden" id="m-cache-pill">❄ 失效</span>
+              </div>
+              <div class="metric-value" id="m-cache-rate">--</div>
+              <div class="metric-sub" id="m-cache-sub">--</div>
+            </div>
+            <div class="card metric-tile">
+              <div class="metric-label">单步增量</div>
+              <div class="metric-value" id="m-delta">--</div>
+              <div class="metric-sub" id="m-delta-sub">--</div>
+            </div>
+            <div class="card metric-tile">
+              <div class="metric-label">距压缩水位</div>
+              <div class="metric-value" id="m-est">--</div>
+              <div class="metric-sub" id="m-est-sub">--</div>
+            </div>
+            <div class="card metric-tile" id="tile-cost">
+              <div class="metric-head">
+                <div class="metric-label">费用与消耗</div>
+                <span class="calls-pill" id="m-calls-pill">0 次</span>
+              </div>
+              <div class="metric-value metric-value-split">
+                <span id="m-cost">$0.00</span>
+                <span class="metric-value-aside" id="m-total-tokens">0 tok</span>
+              </div>
+              <div class="metric-sub" id="m-cost-sub">--</div>
+            </div>
+          </div>
+
+          <!-- Session Output Speed Strip -->
+          <div class="card speed-strip" id="speed-strip">
+            <div class="speed-strip-top">
+              <div class="speed-strip-left">
+                <span class="speed-strip-title">⚡ 本会话输出速率</span>
+                <span class="speed-source-pill hidden" id="ov-speed-badge">--</span>
+              </div>
+              <button class="link-btn" id="btn-go-stats" title="查看跨会话历史用量与各模型速度排行">历史统计 ↗</button>
+            </div>
+            <div class="speed-strip-main">
+              <div class="speed-kpi">
+                <strong id="ov-speed-avg">--</strong>
+                <span class="speed-kpi-sub" id="ov-speed-sub">等待可计时输出样本</span>
+              </div>
+              <div class="speed-kpi-right" id="ov-speed-long"></div>
+            </div>
+            <div class="speed-model-chips hidden" id="ov-speed-models"></div>
+          </div>
+
+          <!-- Context Growth & Per-Call Cost Chart -->
+          <div class="card chart-card">
+            <div class="card-head">
+              <div class="chart-tabs" id="overview-chart-tabs" role="tablist" aria-label="图表视图切换">
+                <button class="chart-tab active" role="tab" aria-selected="true" data-chart-mode="context">上下文</button>
+                <button class="chart-tab" role="tab" aria-selected="false" data-chart-mode="cost">单步费用</button>
+              </div>
+              <span class="card-sub" id="chart-meta">共 0 次</span>
+            </div>
+            <div class="chart-box" id="chart-box">
+              <svg id="chart-svg" class="chart-svg" viewBox="0 0 340 104" preserveAspectRatio="none"></svg>
+              <div id="chart-tooltip" class="chart-tooltip hidden"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- STATS TAB -->
+      <section id="tab-stats" class="tab-pane">
+        <div class="stack">
+          <div class="card stats-filter-card">
+            <div class="card-head">
+              <span class="card-title">历史用量与模型速度</span>
+              <button class="link-btn" id="btn-refresh-stats">刷新</button>
+            </div>
+            <div class="seg-control stats-range-tabs" id="stats-range-tabs" role="tablist" aria-label="统计时间范围">
+              <button class="seg-btn" data-range="24h">24h</button>
+              <button class="seg-btn active" data-range="7d">7天</button>
+              <button class="seg-btn" data-range="30d">30天</button>
+              <button class="seg-btn" data-range="all">全部</button>
+            </div>
+            <div class="stats-scope-line" id="stats-scope-line">正在汇总本地会话日志…</div>
+          </div>
+
+          <div id="stats-empty" class="card empty-card hidden">
+            <div class="empty-icon">▤</div>
+            <div class="empty-title">该时段暂无模型调用记录</div>
+            <div class="empty-desc">切换上方时间范围（如「30天」或「全部」）可查看更早的会话统计。</div>
+          </div>
+
+          <div id="stats-body" class="stack">
+            <!-- 2x2 Summary Grid -->
+            <div class="metrics-grid stats-summary-grid">
+              <div class="card metric-tile">
+                <div class="metric-label">累计消耗</div>
+                <div class="metric-value" id="st-total-tokens">--</div>
+                <div class="metric-sub" id="st-tokens-sub">--</div>
+              </div>
+              <div class="card metric-tile">
+                <div class="metric-label">等效 API 费用</div>
+                <div class="metric-value" id="st-total-cost">--</div>
+                <div class="metric-sub" id="st-cost-sub">--</div>
+              </div>
+              <div class="card metric-tile">
+                <div class="metric-head">
+                  <div class="metric-label">平均输出速率</div>
+                  <span class="calls-pill hidden" id="st-hook-pill">Hook</span>
+                </div>
+                <div class="metric-value" id="st-avg-speed">--</div>
+                <div class="metric-sub" id="st-speed-sub">--</div>
+              </div>
+              <div class="card metric-tile">
+                <div class="metric-label">会话与缓存</div>
+                <div class="metric-value" id="st-sessions">--</div>
+                <div class="metric-sub" id="st-sessions-sub">--</div>
+              </div>
+            </div>
+
+            <!-- Trend Bar Chart -->
+            <div class="card chart-card">
+              <div class="card-head">
+                <div class="chart-tabs" id="stats-chart-tabs" role="tablist" aria-label="统计趋势维度">
+                  <button class="chart-tab active" role="tab" aria-selected="true" data-stats-chart="tokens">用量趋势</button>
+                  <button class="chart-tab" role="tab" aria-selected="false" data-stats-chart="cost">费用趋势</button>
+                </div>
+                <span class="card-sub" id="stats-chart-meta">--</span>
+              </div>
+              <div class="chart-box" id="stats-chart-box">
+                <svg id="stats-chart-svg" class="chart-svg" viewBox="0 0 340 94" preserveAspectRatio="none"></svg>
+                <div id="stats-chart-tooltip" class="chart-tooltip hidden"></div>
+              </div>
+            </div>
+
+            <!-- Per-Model Breakdown (Vertical Cards, Zero Horizontal Scroll) -->
+            <div class="card">
+              <div class="card-head">
+                <span class="card-title">分模型明细</span>
+                <span class="card-sub" id="st-model-count">0 个模型</span>
+              </div>
+              <div class="stats-model-list" id="st-model-list"></div>
+            </div>
+
+            <div class="stats-footnote">
+              <div>• 费用按内置公开 API 参考价折算（已区分新输入 / Cache 读取 / 输出）。</div>
+              <div>• 速率为端到端输出吞吐（含首字等待）；「长输出」仅统计 ≥800 tok 的步骤，更接近纯解码速度。v1.5 起新会话由 Hook 毫秒级计时，历史会话由步间时间戳估算。</div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- CODEX TAB -->
+      <section id="tab-codex" class="tab-pane">
+        <div id="codex-empty" class="card empty-card">
+          <div class="empty-icon">◈</div>
+          <div class="empty-title">当前会话未调用过 Codex MCP</div>
+          <div class="empty-desc">
+            本会话还没有通过 <code>codex-bridge</code> 调用过 Codex。一旦触发 <code>codex_run</code> / <code>codex_reply</code> / <code>codex_start_async</code>，这里会自动关联并展示各个 Codex 会话的完整对话记录。
+          </div>
+          <button class="btn ghost small" id="btn-refresh-codex-empty">刷新检查</button>
+        </div>
+
+        <div id="codex-body" class="stack hidden">
+          <!-- Session Selector Card -->
+          <div class="card codex-list-card">
+            <div class="card-head codex-card-head">
+              <div class="codex-head-left">
+                <span class="card-title">本会话调用的 Codex</span>
+                <span class="card-sub" id="codex-summary-meta">0 个会话</span>
+              </div>
+              <div class="codex-head-actions">
+                <button class="link-btn hidden" id="btn-toggle-codex-list">收起列表</button>
+                <button class="link-btn" id="btn-refresh-codex">刷新</button>
+              </div>
+            </div>
+            <div id="codex-session-list" class="codex-session-list"></div>
+          </div>
+
+          <!-- Selected Session Transcript Card -->
+          <div class="card codex-detail-card hidden" id="codex-detail-card">
+            <div class="codex-detail-head">
+              <div class="codex-detail-title-row">
+                <span class="codex-status-pill" id="codex-detail-status">已完成</span>
+                <code class="codex-id-code" id="codex-detail-id">--</code>
+                <span class="codex-model-pill hidden" id="codex-detail-model"></span>
+              </div>
+              <div class="codex-detail-meta" id="codex-detail-meta"></div>
+              <div class="codex-detail-toolbar">
+                <div class="chart-tabs" id="codex-filter-tabs" role="tablist" aria-label="消息过滤">
+                  <button class="chart-tab active" role="tab" aria-selected="true" data-codex-filter="all">全部对话</button>
+                  <button class="chart-tab" role="tab" aria-selected="false" data-codex-filter="qa">仅问答</button>
+                  <button class="chart-tab" role="tab" aria-selected="false" data-codex-filter="tools">展开工具</button>
+                </div>
+                <div class="codex-tool-btns">
+                  <button class="link-btn" id="btn-copy-codex-id" title="复制 Codex Session ID">复制 ID</button>
+                  <button class="link-btn" id="btn-copy-codex-md" title="复制整段对话为 Markdown">复制对话</button>
+                </div>
+              </div>
+            </div>
+
+            <div id="codex-timeline" class="codex-timeline"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- HANDOFF TAB -->
+      <section id="tab-handoff" class="tab-pane">
+        <div class="stack">
+          <!-- Savings Summary Card -->
+          <div class="card handoff-hero">
+            <div class="handoff-flow">
+              <div class="flow-col">
+                <span class="flow-label">当前会话上下文</span>
+                <strong class="flow-num" id="ho-current-tokens">--</strong>
+              </div>
+              <span class="flow-arrow">→</span>
+              <div class="flow-col">
+                <span class="flow-label">接力包预计大小</span>
+                <strong class="flow-num accent" id="ho-est-tokens">--</strong>
+              </div>
+              <span class="save-pill" id="ho-save-pill">减负 --%</span>
+            </div>
+            <div class="memo-status-row">
+              <span id="ho-memo-badge" class="memo-badge">未检测到深度备忘录（直接走日志结构化摘取）</span>
+              <button class="link-btn" id="btn-refresh-handoff">刷新摘取</button>
+            </div>
+          </div>
+
+          <!-- Launch Form Card -->
+          <div class="card">
+            <div class="card-head">
+              <span class="card-title">一键开启接力新会话</span>
+              <button class="link-btn" id="btn-open-handoff-rules">调整摘取规则</button>
+            </div>
+
+            <div class="form-group">
+              <label class="field-label" for="ho-title">新会话标题</label>
+              <input type="text" id="ho-title" class="text-input" placeholder="[接力] 延续上一段会话" />
+            </div>
+
+            <div class="form-group">
+              <label class="field-label" for="ho-model">新会话使用模型</label>
+              <select id="ho-model" class="select-input"></select>
+            </div>
+
+            <div class="form-group">
+              <label class="field-label" for="ho-next-task">附带下一步指令（选填；留空则先输出《接力确认单》等你核对）</label>
+              <textarea id="ho-next-task" class="textarea-input" rows="2" placeholder="例如：确认无误后，继续完成单元测试并重构模块 B"></textarea>
+            </div>
+
+            <div class="compact-actions">
+              <button class="btn primary full" id="btn-launch-handoff">🚀 开启接力新会话</button>
+            </div>
+
+            <div id="ho-result" class="result-box hidden">
+              <div class="result-title" id="ho-result-title">✅ 接力新会话已创建</div>
+              <div class="result-meta" id="ho-result-meta"></div>
+              <button class="btn primary small" id="btn-jump-new-conv">立即切换到新会话</button>
+            </div>
+          </div>
+
+          <!-- Mode B: Semantic Memo Helper -->
+          <div class="card">
+            <div class="card-head">
+              <span class="card-title">高保真增强（可选模式 B）</span>
+            </div>
+            <div class="compact-desc">如果是复杂排障或长架构讨论，可先让当前旧会话把隐性推理写成 <code>scratch/handoff-memo.md</code>，再点上方一键接力，插件会自动识别并置顶合并。</div>
+            <div class="compact-actions">
+              <button class="btn ghost small" id="btn-copy-memo-prompt">复制「生成深度备忘录」提示词</button>
+            </div>
+          </div>
+
+          <!-- Live Extraction Stats & Full Prompt Preview -->
+          <div class="card">
+            <div class="card-head">
+              <span class="card-title">本次摘取内容统计</span>
+              <span class="card-sub" id="ho-chars-meta">--</span>
+            </div>
+            <div class="pill-grid" id="ho-stats-grid"></div>
+
+            <details class="inner-details" id="ho-prompt-details">
+              <summary class="inner-summary">
+                <span>展开预览：即将发给新会话的完整 Prompt</span>
+                <button type="button" class="link-btn" id="btn-copy-handoff-prompt">复制原文</button>
+              </summary>
+              <pre class="code-preview" id="ho-prompt-preview">加载中...</pre>
+            </details>
+          </div>
+        </div>
+      </section>
+
+      <!-- SETTINGS TAB -->
+      <section id="tab-settings" class="tab-pane">
+        <div class="stack">
+          <!-- Plugin Version & GitHub Updater Card -->
+          <div class="card" id="updater-card">
+            <div class="card-head">
+              <span class="card-title">版本与 GitHub 更新</span>
+              <span class="calls-pill" id="upd-version-pill">v1.5.1</span>
+            </div>
+            <div class="upd-status-line" id="upd-status-text">当前 v1.5.1 · 点击检查是否有新版本（更新自动保留个人 data 配置）</div>
+            <div class="compact-actions">
+              <button class="btn ghost small" id="btn-check-update">🔍 检查更新</button>
+              <button class="btn primary small hidden" id="btn-apply-update">⬇ 一键升级</button>
+              <a class="link-btn hidden" id="upd-release-link" target="_blank" rel="noopener noreferrer">Release ↗</a>
+            </div>
+            <details class="inner-details hidden" id="upd-notes-details">
+              <summary class="inner-summary">
+                <span>查看新版更新说明</span>
+              </summary>
+              <div class="upd-notes-body" id="upd-notes-body"></div>
+            </details>
+            <details class="inner-details">
+              <summary class="inner-summary">
+                <span>仓库与镜像设置</span>
+              </summary>
+              <div class="upd-config-box">
+                <div class="form-group">
+                  <label class="field-label" for="input-upd-repo">GitHub 仓库（owner/repo）</label>
+                  <input type="text" id="input-upd-repo" class="text-input" placeholder="eeGinSmoke/antigravity-sidebar" />
+                </div>
+                <div class="form-group">
+                  <label class="field-label" for="input-upd-mirror">加速镜像前缀（选填，直连慢时填写）</label>
+                  <input type="text" id="input-upd-mirror" class="text-input" placeholder="例如 https://gh-proxy.com/" />
+                </div>
+                <button class="btn ghost small" id="btn-save-updater">保存仓库设置</button>
+              </div>
+            </details>
+          </div>
+
+          <!-- Active Model Ceiling Card -->
+          <div class="card">
+            <div class="card-head">
+              <span class="card-title">当前模型窗口上限</span>
+              <button class="link-btn" id="btn-reset-active-model">恢复默认</button>
+            </div>
+            <div class="setting-model-line">
+              <code id="set-active-model">--</code>
+              <span class="setting-source" id="set-active-source">--</span>
+            </div>
+            <div class="preset-row" id="model-presets">
+              <button class="chip" data-tokens="131072">128K</button>
+              <button class="chip" data-tokens="200000">200K</button>
+              <button class="chip" data-tokens="262144">256K</button>
+              <button class="chip" data-tokens="524288">512K</button>
+              <button class="chip" data-tokens="1048576">1M</button>
+            </div>
+            <div class="inline-input-row">
+              <label class="field-label inline" for="input-model-k">自定义上限 (K tokens)</label>
+              <div class="input-group">
+                <input type="number" id="input-model-k" min="16" max="4096" step="8" />
+                <span class="unit">K</span>
+                <button class="btn primary small" id="btn-save-model-k">应用</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Working Cap & Percentage Alerts Card -->
+          <div class="card">
+            <div class="card-head">
+              <span class="card-title">工作水位与提醒阈值</span>
+            </div>
+
+            <label class="toggle-row">
+              <div>
+                <div class="toggle-title">启用工作水位提前提醒</div>
+                <div class="toggle-sub">在大窗口模型下提前按绝对 token 提醒，抢在后台静默压缩前收尾</div>
+              </div>
+              <input type="checkbox" id="chk-working-cap" class="switch" />
+            </label>
+
+            <div id="working-cap-controls" class="sub-panel">
+              <div class="preset-row" id="cap-presets">
+                <button class="chip" data-cap="150000">150K</button>
+                <button class="chip" data-cap="200000">200K</button>
+                <button class="chip" data-cap="256000">256K</button>
+                <button class="chip" data-cap="350000">350K</button>
+              </div>
+              <div class="inline-input-row">
+                <label class="field-label inline" for="input-cap-k">自定义水位 (K)</label>
+                <div class="input-group">
+                  <input type="number" id="input-cap-k" min="16" max="2048" step="10" />
+                  <span class="unit">K</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="slider-group">
+              <div class="slider-head">
+                <span>窗口预警百分比（黄灯）</span>
+                <strong id="lbl-warn-pct">60%</strong>
+              </div>
+              <input type="range" id="rng-warn-pct" min="15" max="90" step="5" />
+            </div>
+
+            <div class="slider-group">
+              <div class="slider-head">
+                <span>窗口强提醒百分比（红灯）</span>
+                <strong id="lbl-crit-pct">80%</strong>
+              </div>
+              <input type="range" id="rng-crit-pct" min="20" max="98" step="5" />
+            </div>
+
+            <div class="inline-input-row">
+              <label class="field-label inline" for="input-cooldown">提醒冷却间隔（步）</label>
+              <div class="input-group">
+                <input type="number" id="input-cooldown" min="1" max="50" step="1" />
+                <span class="unit">步</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- In-Chat Always-Visible Bar Settings -->
+          <div class="card">
+            <div class="card-head">
+              <span class="card-title">对话框内常驻状态条（0 Token 消耗）</span>
+            </div>
+            <div class="field-label">对话流内显示策略</div>
+            <div class="seg-control" id="chat-bar-mode">
+              <button class="seg-btn" data-mode="every-turn">每轮显示</button>
+              <button class="seg-btn" data-mode="threshold-only">仅超阈值</button>
+              <button class="seg-btn" data-mode="off">关闭</button>
+            </div>
+
+            <label class="toggle-row">
+              <div>
+                <div class="toggle-title">新会话顶部显示一键打开面板</div>
+                <div class="toggle-sub">开启新对话自动附带可点击胶囊链接，不发给模型</div>
+              </div>
+              <input type="checkbox" id="chk-session-pill" class="switch" />
+            </label>
+
+            <label class="toggle-row">
+              <div>
+                <div class="toggle-title">红灯时附带提示模型先整理进度</div>
+                <div class="toggle-sub">让 Agent 在本轮结尾汇总关键结论和改动文件，减少压缩失忆</div>
+              </div>
+              <input type="checkbox" id="chk-notify-agent" class="switch" />
+            </label>
+          </div>
+
+          <!-- Handoff Extraction Rules & Transparent Implementation Inspector -->
+          <div class="card" id="handoff-settings-card">
+            <div class="card-head">
+              <span class="card-title">会话接力：摘取规则与实现透明度</span>
+              <button class="link-btn" id="btn-refresh-inspector">刷新检视</button>
+            </div>
+
+            <label class="toggle-row">
+              <div>
+                <div class="toggle-title">保留全部用户原话（&lt;USER_REQUEST&gt;）</div>
+                <div class="toggle-sub">原样保留你提过的所有要求与禁忌，防止约束蒸发</div>
+              </div>
+              <input type="checkbox" id="chk-ho-users" class="switch" />
+            </label>
+
+            <label class="toggle-row">
+              <div>
+                <div class="toggle-title">摘取新建 / 修改过的文件路径</div>
+                <div class="toggle-sub">从工具调用解析 write_file / edit_file 的真实路径与步号</div>
+              </div>
+              <input type="checkbox" id="chk-ho-files" class="switch" />
+            </label>
+
+            <label class="toggle-row">
+              <div>
+                <div class="toggle-title">摘取最近执行的关键终端命令</div>
+                <div class="toggle-sub">记录最近 15 条 run_command 命令与摘要</div>
+              </div>
+              <input type="checkbox" id="chk-ho-cmds" class="switch" />
+            </label>
+
+            <label class="toggle-row">
+              <div>
+                <div class="toggle-title">自动合并深度备忘录与产物清单</div>
+                <div class="toggle-sub">优先读取 scratch/handoff-memo.md 并列出 Artifacts 文件</div>
+              </div>
+              <input type="checkbox" id="chk-ho-memo" class="switch" />
+            </label>
+
+            <label class="toggle-row">
+              <div>
+                <div class="toggle-title">附带无损回溯索引（逃生舱）</div>
+                <div class="toggle-sub">附带原 transcript.jsonl / transcript_full.jsonl 路径及关键行号</div>
+              </div>
+              <input type="checkbox" id="chk-ho-pointer" class="switch" />
+            </label>
+
+            <label class="toggle-row">
+              <div>
+                <div class="toggle-title">发起接力后自动跳转到新会话</div>
+                <div class="toggle-sub">调用宿主 sidecar.ui.toggleConversation 立即切过去</div>
+              </div>
+              <input type="checkbox" id="chk-ho-autoswitch" class="switch" />
+            </label>
+
+            <div class="inline-input-row">
+              <label class="field-label inline" for="input-ho-replies">保留最近助手回复轮数</label>
+              <div class="input-group">
+                <input type="number" id="input-ho-replies" min="0" max="8" step="1" />
+                <span class="unit">轮</span>
+              </div>
+            </div>
+
+            <div class="inline-input-row">
+              <label class="field-label inline" for="input-ho-reply-chars">单条助手回复截断上限</label>
+              <div class="input-group">
+                <input type="number" id="input-ho-reply-chars" min="400" max="8000" step="200" />
+                <span class="unit">字</span>
+              </div>
+            </div>
+
+            <div class="inline-input-row">
+              <label class="field-label inline" for="input-ho-inline-chars">内联交接包总字数上限</label>
+              <div class="input-group">
+                <input type="number" id="input-ho-inline-chars" min="3000" max="18000" step="500" />
+                <span class="unit">字</span>
+              </div>
+            </div>
+
+            <div class="save-row">
+              <button class="btn primary full" id="btn-save-settings">保存全部设置</button>
+            </div>
+
+            <!-- Transparent Implementation & Live Extracted Inspector -->
+            <details class="inner-details" open>
+              <summary class="inner-summary">
+                <span>具体实现原理（4 步执行流水线）</span>
+              </summary>
+              <div class="impl-steps" id="impl-steps-list"></div>
+            </details>
+
+            <details class="inner-details">
+              <summary class="inner-summary">
+                <span>实时检视：本次从当前会话实际摘取的明细</span>
+                <span class="accordion-hint" id="inspector-badge">--</span>
+              </summary>
+              <div class="inspector-body" id="inspector-body"></div>
+            </details>
+
+            <details class="inner-details">
+              <summary class="inner-summary">
+                <span>查看实际发送给新会话的完整 Prompt 原文</span>
+              </summary>
+              <pre class="code-preview" id="settings-prompt-preview">加载中...</pre>
+            </details>
+          </div>
+
+          <!-- Full Model Catalog Accordion -->
+          <details class="card accordion">
+            <summary class="accordion-head">
+              <span>全部内置模型默认上限表</span>
+              <span class="accordion-hint">展开查看 / 覆盖</span>
+            </summary>
+            <div class="catalog-list" id="catalog-list"></div>
+          </details>
+        </div>
+      </section>
+    </main>
+
+    <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+  </div>
+  <script src="/app.js"></script>
+</body>
+</html>
