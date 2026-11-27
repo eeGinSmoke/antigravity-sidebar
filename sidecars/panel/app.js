@@ -2390,16 +2390,25 @@
     const applyBtn = $('btn-apply-update');
     const linkEl = $('upd-release-link');
     const notesDetails = $('upd-notes-details');
+    const notesTitle = $('upd-notes-title');
     const notesBody = $('upd-notes-body');
+
+    let justUpdatedVer = '';
+    try {
+      justUpdatedVer = sessionStorage.getItem('cm_just_updated') || '';
+    } catch {}
 
     if (pillEl) pillEl.textContent = `v${curVer}`;
     const hasUpdate = Boolean(info?.hasUpdate && info?.latestVersion);
+    const isJustUpdated = Boolean(!hasUpdate && justUpdatedVer && justUpdatedVer === curVer);
     if (dotEl) dotEl.classList.toggle('hidden', !hasUpdate);
 
     if (statusEl && info) {
-      statusEl.classList.toggle('has-update', hasUpdate);
+      statusEl.classList.toggle('has-update', hasUpdate || isJustUpdated);
       if (hasUpdate) {
         statusEl.textContent = `🆕 发现新版本 v${info.latestVersion}（当前 v${curVer}），升级自动保留 data/ 个人配置`;
+      } else if (isJustUpdated) {
+        statusEl.textContent = `🎉 已升级到最新版 v${curVer}（个人配置已完整保留）`;
       } else if (info.latestVersion) {
         const checkedTime = info.checkedAt ? formatShortDateTime(new Date(info.checkedAt).toISOString()) : '';
         statusEl.textContent = `✅ 已是最新版本 v${curVer}${checkedTime ? ` · 检查于 ${checkedTime}` : ''}`;
@@ -2424,9 +2433,24 @@
 
     if (notesDetails && notesBody) {
       const notes = String(info?.releaseNotes || '').trim();
-      if (hasUpdate && notes) {
+      if (notes) {
         notesBody.textContent = notes;
         notesDetails.classList.remove('hidden');
+        if (notesTitle) {
+          notesTitle.textContent = hasUpdate
+            ? `🆕 v${info.latestVersion} 更新日志`
+            : isJustUpdated
+              ? `🎉 已更新至 v${curVer} · 更新日志`
+              : `更新日志（v${info?.latestVersion || curVer}）`;
+        }
+        if (hasUpdate || isJustUpdated) {
+          notesDetails.open = true;
+        }
+        if (isJustUpdated) {
+          try {
+            sessionStorage.removeItem('cm_just_updated');
+          } catch {}
+        }
       } else {
         notesDetails.classList.add('hidden');
       }
@@ -2501,9 +2525,20 @@
         data.hooksChanged || data.manifestChanged
           ? '（含 Hook/清单更新，建议新开会话或重启 Antigravity 生效）'
           : '';
+      try {
+        sessionStorage.setItem('cm_just_updated', data.updatedVersion || '');
+      } catch {}
       if (statusEl) {
         statusEl.classList.add('has-update');
         statusEl.textContent = `✅ 已更新到 v${data.updatedVersion}${reloadHint}，正在重启面板...`;
+      }
+      if (data.releaseNotes && $('upd-notes-details') && $('upd-notes-body')) {
+        $('upd-notes-body').textContent = data.releaseNotes;
+        if ($('upd-notes-title')) {
+          $('upd-notes-title').textContent = `🎉 已更新至 v${data.updatedVersion} · 更新日志`;
+        }
+        $('upd-notes-details').classList.remove('hidden');
+        $('upd-notes-details').open = true;
       }
       showToast(`已升级至 v${data.updatedVersion}，即将刷新面板`);
       setTimeout(() => window.location.reload(), 1600);
