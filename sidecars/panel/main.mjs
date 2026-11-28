@@ -38,9 +38,16 @@ import {
   getCachedUpdateState,
   getLocalPluginMeta,
 } from '../../lib/updater.mjs';
+import {
+  getCachedQuotaState,
+  installAgyCli,
+  refreshQuota,
+  scheduleQuotaRefresh,
+} from '../../lib/quota.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const app = new SidecarApp();
+const lastSeenConvCalls = new Map();
 
 function readStatic(filename, contentType) {
   return new Response(readFileSync(join(__dirname, filename), 'utf-8'), {
@@ -87,7 +94,11 @@ app.api(
 
     if (!convId || !ID_RE.test(convId)) {
       const updateInfo = getCachedUpdateState(settings);
-      const etag = `no-conv:${settingsSig}:${updateInfo.latestVersion || ''}:${updateInfo.hasUpdate ? 1 : 0}`;
+      const quotaInfo = getCachedQuotaState(settings);
+      if (quotaInfo.enabled && quotaInfo.hasAgy && quotaInfo.stale) {
+        scheduleQuotaRefresh({ settings, reason: 'stale' });
+      }
+      const etag = `no-conv:${settingsSig}:${updateInfo.latestVersion || ''}:${updateInfo.hasUpdate ? 1 : 0}:${quotaInfo.etag}`;
       if (data?.etag === etag) return { unchanged: true, etag };
       return {
         unchanged: false,
@@ -102,6 +113,7 @@ app.api(
           totalTurns: 0,
         },
         updateInfo,
+        quotaInfo,
         settings,
         catalog: DEFAULT_MODEL_CATALOG,
       };
@@ -134,7 +146,18 @@ app.api(
       totalTurns: codexData.totals.totalTurns,
     };
     const updateInfo = getCachedUpdateState(settings);
-    const etag = `${convId}:${report.etag}:${timings.revision || 0}:${codexData.etag}:${settingsSig}:${updateInfo.latestVersion || ''}:${updateInfo.hasUpdate ? 1 : 0}`;
+    const prevCalls = lastSeenConvCalls.get(convId);
+    const curCalls = report.callCount || 0;
+    lastSeenConvCalls.set(convId, curCalls);
+    const quotaInfo = getCachedQuotaState(settings);
+    if (quotaInfo.enabled && quotaInfo.hasAgy) {
+      if (typeof prevCalls === 'number' && curCalls > prevCalls) {
+        scheduleQuotaRefresh({ settings, reason: 'model-call' });
+      } else if (quotaInfo.stale) {
+        scheduleQuotaRefresh({ settings, reason: 'stale' });
+      }
+    }
+    const etag = `${convId}:${report.etag}:${timings.revision || 0}:${codexData.etag}:${settingsSig}:${updateInfo.latestVersion || ''}:${updateInfo.hasUpdate ? 1 : 0}:${quotaInfo.etag}`;
 
     if (data?.etag && data.etag === etag) {
       return { unchanged: true, etag };
@@ -149,6 +172,7 @@ app.api(
       report,
       codexSummary,
       updateInfo,
+      quotaInfo,
       settings,
       catalog: DEFAULT_MODEL_CATALOG,
     };
@@ -170,6 +194,9 @@ app.api(
   '/api/settings',
   (data) => {
     const updated = saveSettings(data || {});
+    if (updated.quota?.enabled && updated.overview?.showQuota !== false) {
+      scheduleQuotaRefresh({ settings: updated, reason: 'settings' });
+    }
     return { ok: true, settings: updated };
   },
   'POST',
@@ -387,6 +414,34 @@ app.api(
 );
 
 app.api(
+  '/api/quota',
+  async (data) => {
+    const force = data?.force === '1' || data?.force === true;
+    const settings = loadSettings();
+    const quotaInfo = await refreshQuota({
+      settings,
+      force,
+      reason: force ? 'manual' : 'api',
+    });
+    return {
+      ok: true,
+      quotaInfo,
+    };
+  },
+  'GET',
+);
+
+app.api(
+  '/api/quota/install-agy',
+  async (data) => {
+    const settings = loadSettings();
+    const targetDir = String(data?.targetDir || '').trim();
+    return await installAgyCli({ targetDir, settings });
+  },
+  'POST',
+);
+
+app.api(
   '/api/update/check',
   async (data) => {
     const force = data?.force === '1' || data?.force === true;
@@ -412,3 +467,4 @@ app.api(
 );
 
 await app.run();
+scheduleQuotaRefresh({ settings: loadSettings(), reason: 'startup' });

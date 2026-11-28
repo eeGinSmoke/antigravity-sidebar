@@ -1,6 +1,8 @@
 {
   "command": "node",
-  "args": ["main.mjs"],
+  "args": [
+    "main.mjs"
+  ],
   "restart_policy": "always",
   "display_name": "Context Monitor",
   "description": "实时监控当前会话上下文窗口大小、Cache 命中率与增长趋势，支持手调模型上限与 /compact 压缩提醒。",

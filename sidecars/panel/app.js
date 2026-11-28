@@ -18,6 +18,26 @@
   let currentStatsData = null;
   let statsEtag = '';
   let latestUpdateMeta = null;
+  let currentQuotaInfo = null;
+  let quotaRefreshing = false;
+  let agyInstalling = false;
+
+  const DEFAULT_OV_ORDER = ['hero', 'compact', 'quota', 'metrics', 'speed', 'chart'];
+  const DEFAULT_OVERVIEW_CFG = {
+    order: [...DEFAULT_OV_ORDER],
+    showHero: true,
+    showCompact: true,
+    showQuota: true,
+    showMetrics: true,
+    metricCache: true,
+    metricDelta: true,
+    metricEta: false,
+    metricCost: true,
+    showSpeed: true,
+    showChart: true,
+  };
+  let draftOverview = { ...DEFAULT_OVERVIEW_CFG, order: [...DEFAULT_OV_ORDER] };
+  let overviewLayoutDirty = false;
 
   // Codex tab state
   let currentCodexList = null;
@@ -192,6 +212,9 @@
   });
 
   $('btn-open-settings-empty').addEventListener('click', () => switchTab('settings'));
+  $('btn-open-layout-settings')?.addEventListener('click', () =>
+    switchTab('settings', 'overview-layout-card'),
+  );
   $('model-chip').addEventListener('click', () => switchTab('settings'));
   $('btn-go-handoff').addEventListener('click', () => switchTab('handoff'));
   $('btn-go-stats')?.addEventListener('click', () => switchTab('stats'));
@@ -554,11 +577,299 @@
     bindChartTooltip(svg, history, '.chart-pt');
   }
 
+  function formatQuotaCountdown(resetAtMs, nowMs = Date.now(), compact = false) {
+    if (!resetAtMs || !Number.isFinite(resetAtMs)) return '--';
+    const diff = resetAtMs - nowMs;
+    if (diff <= 0) return compact ? '将刷新' : '即将刷新';
+    const suffix = compact ? '' : ' 后';
+    const totalSec = Math.ceil(diff / 1000);
+    if (totalSec < 60) return `${totalSec}s${suffix}`;
+    const totalMin = Math.ceil(diff / 60000);
+    const days = Math.floor(totalMin / 1440);
+    const hours = Math.floor((totalMin % 1440) / 60);
+    const mins = totalMin % 60;
+    if (days >= 1) {
+      return hours > 0 ? `${days}天${hours}h${suffix}` : `${days}天${suffix}`;
+    }
+    if (hours >= 1) {
+      return mins > 0 ? `${hours}h${mins}m${suffix}` : `${hours}h${suffix}`;
+    }
+    return `${totalMin}m${suffix}`;
+  }
+
+  function formatResetClock(resetAtMs) {
+    if (!resetAtMs || !Number.isFinite(resetAtMs)) return '';
+    const d = new Date(resetAtMs);
+    if (Number.isNaN(d.getTime())) return '';
+    const pad = (n) => String(n).padStart(2, '0');
+    const now = new Date();
+    const sameDay =
+      d.getFullYear() === now.getFullYear() &&
+      d.getMonth() === now.getMonth() &&
+      d.getDate() === now.getDate();
+    const tomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+    const isTomorrow =
+      d.getFullYear() === tomorrow.getFullYear() &&
+      d.getMonth() === tomorrow.getMonth() &&
+      d.getDate() === tomorrow.getDate();
+    const hm = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+    if (sameDay) return `今天 ${hm}`;
+    if (isTomorrow) return `明天 ${hm}`;
+    return `${pad(d.getMonth() + 1)}/${pad(d.getDate())} ${hm}`;
+  }
+
+  function isQuotaGroupActive(group, activeModelId) {
+    const m = String(activeModelId || '').trim().toLowerCase();
+    if (!m || !group) return false;
+    const gName = String(group.name || '').toLowerCase();
+    if (m.startsWith('claude') || m.startsWith('gpt')) {
+      return gName.includes('claude') || gName.includes('gpt');
+    }
+    if (m.startsWith('gemini') || m.startsWith('orchestrator')) {
+      return gName.includes('gemini');
+    }
+    return false;
+  }
+
+  function formatBucketPct(pct) {
+    const num = Number(pct);
+    if (!Number.isFinite(num)) return '--';
+    return `${num.toFixed(1).replace(/\.0$/, '')}%`;
+  }
+
+  function getBucketLevelClass(bucket) {
+    if (!bucket || bucket.disabled) return 'is-disabled';
+    const pct = Number(bucket.remainingPct ?? 0);
+    if (pct <= 10) return 'is-critical';
+    if (pct <= 30) return 'is-warning';
+    return 'is-normal';
+  }
+
+  function renderQuotaCard(quotaInfo, activeModelId) {
+    const card = $('quota-card');
+    if (!card) return;
+    currentQuotaInfo = quotaInfo || currentQuotaInfo;
+    const qi = currentQuotaInfo;
+    const ov = currentData?.settings?.overview || DEFAULT_OVERVIEW_CFG;
+
+    if (ov.showQuota === false || (qi && qi.enabled === false)) {
+      card.classList.add('hidden');
+      return;
+    }
+    card.classList.remove('hidden');
+
+    const pill = $('quota-sync-pill');
+    const groupsEl = $('quota-groups');
+    if (!pill || !groupsEl) return;
+
+    const isSyncing = quotaRefreshing || Boolean(qi?.loading);
+    pill.classList.remove('live', 'warn');
+    if (isSyncing) {
+      pill.textContent = '同步中…';
+    } else if (qi?.ok && qi.fetchedAt) {
+      const d = new Date(qi.fetchedAt);
+      const pad = (n) => String(n).padStart(2, '0');
+      pill.textContent = `${pad(d.getHours())}:${pad(d.getMinutes())} 同步`;
+      pill.classList.add('live');
+    } else if (qi?.error) {
+      pill.textContent = qi.hasAgy ? '待重试' : '缺 CLI';
+      pill.classList.add('warn');
+    } else {
+      pill.textContent = '等待同步';
+    }
+
+    const groups = Array.isArray(qi?.groups) ? [...qi.groups] : [];
+    if (groups.length === 0) {
+      if (qi && !qi.hasAgy) {
+        const dirHint = qi.defaultInstallDir ? `（安装至 ${qi.defaultInstallDir}）` : '';
+        const proxyHint = qi.proxyUrl ? ` · 自动跟随代理 ${qi.proxyUrl}` : '';
+        groupsEl.innerHTML = `
+          <div class="quota-empty-msg">未检测到官方 <code>agy</code> CLI，无法读取 5h / 周额度${escapeHtml(proxyHint)}</div>
+          <div class="compact-actions" style="margin-top:2px">
+            <button type="button" class="btn primary small" id="btn-install-agy-inline">${agyInstalling ? '正在安装 agy CLI…' : `⬇ 一键安装 agy${escapeHtml(dirHint)}`}</button>
+          </div>
+        `;
+        const inlineBtn = $('btn-install-agy-inline');
+        if (inlineBtn) {
+          inlineBtn.disabled = agyInstalling;
+          inlineBtn.addEventListener('click', () => installAgyFromUi(inlineBtn));
+        }
+        return;
+      }
+      const msg = qi?.error
+        ? qi.error
+        : isSyncing
+          ? '正在调用官方 agy -p /usage 获取实时额度…'
+          : '等待同步官方额度（点击右上角「↻ 刷新」）';
+      groupsEl.innerHTML = `<div class="quota-empty-msg">${escapeHtml(msg)}</div>`;
+      return;
+    }
+
+    // Put the active conversation's model group first.
+    groups.sort((a, b) => {
+      const aa = isQuotaGroupActive(a, activeModelId) ? 1 : 0;
+      const bb = isQuotaGroupActive(b, activeModelId) ? 1 : 0;
+      return bb - aa;
+    });
+
+    const nowMs = Date.now();
+    const groupsHtml = groups
+      .map((g) => {
+        const active = isQuotaGroupActive(g, activeModelId);
+        const rawBuckets = Array.isArray(g.buckets) ? g.buckets : [];
+        const sortedBuckets = [...rawBuckets].sort((a, b) => {
+          const order = { '5h': 0, weekly: 1 };
+          return (order[a.window] ?? 9) - (order[b.window] ?? 9);
+        });
+        const poolShort = /claude|gpt/i.test(g.name)
+          ? 'Claude'
+          : /gemini/i.test(g.name)
+            ? 'Gemini'
+            : g.shortName || g.name;
+        const slotsHtml = sortedBuckets
+          .map((b) => {
+            const cls = getBucketLevelClass(b);
+            const tag = b.window === '5h' ? '5h' : b.window === 'weekly' ? '周' : b.name;
+            const valText = b.disabled ? '锁定' : formatBucketPct(b.remainingPct);
+            const barWidth = b.disabled
+              ? '0%'
+              : `${Math.min(100, Math.max(0, Number(b.remainingPct ?? 0))).toFixed(1)}%`;
+            const resetShort = b.disabled
+              ? '随周重置'
+              : b.resetAtMs
+                ? formatQuotaCountdown(b.resetAtMs, nowMs, true)
+                : '--';
+            const fullClock = b.resetAtMs ? formatResetClock(b.resetAtMs) : '';
+            const slotTitle = b.disabled
+              ? b.description || '周额度耗尽，5小时额度暂停'
+              : `${b.window === '5h' ? '5小时额度' : '周额度'}剩余 ${valText}${fullClock ? ` · 刷新于 ${fullClock}` : ''}\n${b.description || ''}`;
+            return `
+              <div class="quota-slot ${cls}" title="${escapeHtml(slotTitle.trim())}">
+                <div class="quota-slot-line">
+                  <span class="quota-slot-main">
+                    <span class="quota-slot-tag">${escapeHtml(tag)}</span>
+                    <span class="quota-slot-pct">${escapeHtml(valText)}</span>
+                  </span>
+                  <span class="quota-slot-reset" data-quota-reset="${b.resetAtMs || ''}" data-quota-disabled="${b.disabled ? '1' : '0'}">${escapeHtml(resetShort)}</span>
+                </div>
+                <div class="quota-bar-track">
+                  <div class="quota-bar-fill" style="width:${barWidth}"></div>
+                </div>
+              </div>
+            `;
+          })
+          .join('');
+
+        return `
+          <div class="quota-row ${active ? 'is-active' : ''}" title="${escapeHtml(g.description || g.name)}">
+            <span class="quota-row-pool">
+              <i class="quota-pool-dot" aria-hidden="true"></i>
+              <span>${escapeHtml(poolShort)}</span>
+            </span>
+            <div class="quota-row-slots">${slotsHtml}</div>
+          </div>
+        `;
+      })
+      .join('');
+
+    const errHtml = qi?.error ? `<div class="quota-err-note">⚠️ ${escapeHtml(qi.error)}</div>` : '';
+    groupsEl.innerHTML = `${groupsHtml}${errHtml}`;
+  }
+
+  function updateQuotaCountdowns() {
+    const nowMs = Date.now();
+    let shouldTriggerPoll = false;
+    const fetchedAt = currentQuotaInfo?.fetchedAt || 0;
+    document.querySelectorAll('[data-quota-reset]').forEach((el) => {
+      if (el.getAttribute('data-quota-disabled') === '1') return;
+      const ms = Number(el.getAttribute('data-quota-reset'));
+      if (!ms || !Number.isFinite(ms)) return;
+      el.textContent = formatQuotaCountdown(ms, nowMs, true);
+      if (nowMs > ms + 2500 && fetchedAt && fetchedAt < ms) {
+        shouldTriggerPoll = true;
+      }
+    });
+    if (shouldTriggerPoll && !document.hidden) {
+      poll(false);
+    }
+  }
+
+  function normalizeOverviewCfg(raw) {
+    const src = raw && typeof raw === 'object' ? raw : {};
+    const order = [];
+    for (const k of Array.isArray(src.order) ? src.order : []) {
+      if (DEFAULT_OV_ORDER.includes(k) && !order.includes(k)) order.push(k);
+    }
+    for (const k of DEFAULT_OV_ORDER) {
+      if (!order.includes(k)) order.push(k);
+    }
+    return {
+      order,
+      showHero: typeof src.showHero === 'boolean' ? src.showHero : DEFAULT_OVERVIEW_CFG.showHero,
+      showCompact:
+        typeof src.showCompact === 'boolean' ? src.showCompact : DEFAULT_OVERVIEW_CFG.showCompact,
+      showQuota: typeof src.showQuota === 'boolean' ? src.showQuota : DEFAULT_OVERVIEW_CFG.showQuota,
+      showMetrics:
+        typeof src.showMetrics === 'boolean' ? src.showMetrics : DEFAULT_OVERVIEW_CFG.showMetrics,
+      metricCache:
+        typeof src.metricCache === 'boolean' ? src.metricCache : DEFAULT_OVERVIEW_CFG.metricCache,
+      metricDelta:
+        typeof src.metricDelta === 'boolean' ? src.metricDelta : DEFAULT_OVERVIEW_CFG.metricDelta,
+      metricEta: typeof src.metricEta === 'boolean' ? src.metricEta : DEFAULT_OVERVIEW_CFG.metricEta,
+      metricCost:
+        typeof src.metricCost === 'boolean' ? src.metricCost : DEFAULT_OVERVIEW_CFG.metricCost,
+      showSpeed: typeof src.showSpeed === 'boolean' ? src.showSpeed : DEFAULT_OVERVIEW_CFG.showSpeed,
+      showChart: typeof src.showChart === 'boolean' ? src.showChart : DEFAULT_OVERVIEW_CFG.showChart,
+    };
+  }
+
+  function applyOverviewLayout(settings, hasData) {
+    const ov = normalizeOverviewCfg(settings?.overview);
+    const keyMap = {
+      hero: { el: $('hero-card'), show: hasData && ov.showHero },
+      compact: { el: $('compact-card'), show: hasData && ov.showCompact },
+      quota: { el: $('quota-card'), show: ov.showQuota && settings?.quota?.enabled !== false },
+      metrics: { el: $('overview-metrics-grid'), show: hasData && ov.showMetrics },
+      speed: { el: $('speed-strip'), show: hasData && ov.showSpeed },
+      chart: { el: $('overview-chart-card'), show: hasData && ov.showChart },
+    };
+
+    const metricVis = [
+      { el: $('tile-cache'), on: ov.metricCache },
+      { el: $('tile-delta'), on: ov.metricDelta },
+      { el: $('tile-est'), on: ov.metricEta },
+      { el: $('tile-cost'), on: ov.metricCost },
+    ];
+    let visibleMetricsCount = 0;
+    for (const m of metricVis) {
+      if (m.el) m.el.classList.toggle('hidden', !m.on);
+      if (m.on) visibleMetricsCount++;
+    }
+    if (visibleMetricsCount === 0) {
+      keyMap.metrics.show = false;
+    }
+    if (keyMap.metrics.el) {
+      keyMap.metrics.el.setAttribute('data-cols', String(Math.max(1, visibleMetricsCount)));
+    }
+
+    let visibleCardsCount = 0;
+    ov.order.forEach((k, idx) => {
+      const entry = keyMap[k];
+      if (!entry || !entry.el) return;
+      entry.el.style.order = String(idx + 1);
+      entry.el.classList.toggle('hidden', !entry.show);
+      if (entry.show) visibleCardsCount++;
+    });
+
+    $('ov-all-hidden-hint')?.classList.toggle('hidden', visibleCardsCount > 0 || !hasData);
+  }
+
   function renderOverview(data) {
     const { report, settings } = data;
     const hasData = Boolean(report && report.hasData);
     $('empty-state').classList.toggle('hidden', hasData);
-    $('monitor-body').classList.toggle('hidden', !hasData);
+    applyOverviewLayout(settings, hasData);
+    renderQuotaCard(data.quotaInfo, report?.model?.modelId || '');
     if (!hasData) return;
 
     const hero = $('hero-card');
@@ -646,12 +957,12 @@
       cacheTile.classList.remove('cache-missed');
       cachePill.textContent = `❄×${report.cacheMisses}`;
       cachePill.classList.remove('hidden');
-      cacheSub.textContent = `命中 ${formatTokens(report.cachedTokens)} · 曾失效 ${report.cacheMisses} 次`;
+      cacheSub.textContent = `命中 ${formatTokens(report.cachedTokens)}`;
       cacheTile.title = `本会话共发生 ${report.cacheMisses} 次缓存失效，累计冷重算 ${formatTokens(report.coldRecomputeTokens)} token`;
     } else {
       cacheTile.classList.remove('cache-missed');
       cachePill.classList.add('hidden');
-      cacheSub.textContent = `命中 ${formatTokens(report.cachedTokens)} token`;
+      cacheSub.textContent = `命中 ${formatTokens(report.cachedTokens)}`;
       cacheTile.title = '';
     }
 
@@ -659,30 +970,32 @@
     $('m-delta').textContent = `${lastDelta >= 0 ? '+' : ''}${formatTokens(lastDelta)}`;
     $('m-delta-sub').textContent =
       report.avgGrowthPerCall > 0
-        ? `近几步均增 +${formatTokens(report.avgGrowthPerCall)}/次`
-        : '首轮基线统计中';
+        ? `均+${formatTokens(report.avgGrowthPerCall)}/次`
+        : '基线统计中';
 
-    if (report.estCallsToCritical === 0) {
-      $('m-est').textContent = '已触达';
-      $('m-est-sub').textContent = `目标 ${formatWindowBadge(report.effectiveCriticalTokens)}`;
-    } else if (typeof report.estCallsToCritical === 'number') {
-      $('m-est').textContent = `~${report.estCallsToCritical} 次`;
-      $('m-est-sub').textContent = `距 ${formatWindowBadge(report.effectiveCriticalTokens)} 水位`;
-    } else {
-      $('m-est').textContent = '--';
-      $('m-est-sub').textContent = `目标 ${formatWindowBadge(report.effectiveCriticalTokens)}`;
+    if ($('m-est') && $('m-est-sub')) {
+      if (report.estCallsToCritical === 0) {
+        $('m-est').textContent = '已触达';
+        $('m-est-sub').textContent = `目标 ${formatWindowBadge(report.effectiveCriticalTokens)}`;
+      } else if (typeof report.estCallsToCritical === 'number') {
+        $('m-est').textContent = `~${report.estCallsToCritical} 次`;
+        $('m-est-sub').textContent = `距 ${formatWindowBadge(report.effectiveCriticalTokens)} 水位`;
+      } else {
+        $('m-est').textContent = '--';
+        $('m-est-sub').textContent = `目标 ${formatWindowBadge(report.effectiveCriticalTokens)}`;
+      }
     }
 
     const totalTok = report.cumulativeTotalTokens || 0;
     const newAndOutTok = report.cumulativeNewAndOutputTokens || 0;
-    $('m-calls-pill').textContent = `${report.callCount} 次`;
+    $('m-calls-pill').textContent = `${report.callCount}次`;
     $('m-cost').textContent = formatUsd(report.totalCostUsd);
-    $('m-total-tokens').textContent = `${formatTokens(totalTok)} tok`;
+    $('m-total-tokens').textContent = formatTokens(totalTok);
     const savedUsd = report.cacheSavedUsd || 0;
     $('m-cost-sub').textContent =
       savedUsd >= 0.005
-        ? `本步 +${formatUsd(report.lastCallCostUsd)} · 省 ${formatUsd(savedUsd)}`
-        : `净耗 ${formatTokens(newAndOutTok)} · 出 ${formatTokens(report.cumulativeOutput)}`;
+        ? `省 ${formatUsd(savedUsd)}`
+        : `净 ${formatTokens(newAndOutTok)}`;
     const bd = report.costBreakdown || { input: 0, cacheRead: 0, output: 0 };
     const ap = report.activePricing || {};
     $('tile-cost').title = [
@@ -978,6 +1291,41 @@
       renderUpdateState(data.updateInfo, data.version);
     }
 
+    const qc = settings.quota || {};
+    if ($('input-quota-interval')) $('input-quota-interval').value = qc.refreshIntervalSec ?? 60;
+    if ($('input-quota-agy-path') && document.activeElement !== $('input-quota-agy-path')) {
+      $('input-quota-agy-path').value = qc.agyPath || '';
+    }
+    const qi = data.quotaInfo || currentQuotaInfo;
+    if ($('set-quota-cli-pill')) {
+      $('set-quota-cli-pill').textContent = qi?.hasAgy ? '已就绪' : '未检测到';
+    }
+    if ($('set-quota-path-hint')) {
+      $('set-quota-path-hint').textContent = qi?.agyPath
+        ? `当前检测到：${qi.agyPath}`
+        : `未检测到 agy CLI，可点下方一键安装（将安装至 ${qi?.defaultInstallDir || 'agy/bin'}）或手动填路径`;
+    }
+    if ($('set-quota-proxy-hint')) {
+      const pText = qi?.proxyUrl ? `${qi.proxySource || '自动'} (${qi.proxyUrl})` : '直连（未检测到代理）';
+      $('set-quota-proxy-hint').textContent = `代理跟随：${pText}`;
+    }
+    if ($('quota-install-row')) {
+      $('quota-install-row').classList.toggle('hidden', Boolean(qi?.hasAgy));
+    }
+    if ($('btn-install-agy')) {
+      $('btn-install-agy').disabled = agyInstalling;
+      $('btn-install-agy').textContent = agyInstalling
+        ? '正在安装 agy CLI（跟随代理）…'
+        : `⬇ 一键安装官方 agy CLI${qi?.defaultInstallDir ? ` (${qi.defaultInstallDir})` : ''}`;
+    }
+
+    if (!overviewLayoutDirty || force) {
+      draftOverview = normalizeOverviewCfg(settings.overview);
+      overviewLayoutDirty = false;
+      syncOverviewLayoutControlsFromDraft();
+    }
+    renderOverviewLayoutPreview();
+
     // Render full model catalog
     const listEl = $('catalog-list');
     listEl.innerHTML = '';
@@ -1025,6 +1373,7 @@
       });
       if (!res.ok) throw new Error(await res.text());
       settingsDirty = false;
+      overviewLayoutDirty = false;
       lastEtag = '';
       showToast('已保存，监控面板、接力摘取与对话提示已更新');
       await poll(true);
@@ -1195,6 +1544,7 @@
       });
       if (!res.ok) throw new Error(await res.text());
       settingsDirty = false;
+      overviewLayoutDirty = false;
       lastEtag = '';
       showToast('已恢复官方默认上限');
       await poll(true);
@@ -1203,12 +1553,425 @@
     }
   });
 
+  const OV_MODULE_BINDINGS = [
+    { key: 'hero', flag: 'showHero', chkId: 'chk-ov-hero', label: '仪表盘', estH: 138 },
+    { key: 'compact', flag: 'showCompact', chkId: 'chk-ov-compact', label: '压缩与接力', estH: 94 },
+    { key: 'quota', flag: 'showQuota', chkId: 'chk-ov-quota', label: '剩余额度', estH: 74 },
+    { key: 'metrics', flag: 'showMetrics', chkId: 'chk-ov-metrics', label: '指标格', estH: 58 },
+    { key: 'speed', flag: 'showSpeed', chkId: 'chk-ov-speed', label: '输出速率', estH: 52 },
+    { key: 'chart', flag: 'showChart', chkId: 'chk-ov-chart', label: '趋势图表', estH: 118 },
+  ];
+
+  const OV_METRIC_BINDINGS = [
+    { flag: 'metricCache', chkId: 'chk-ov-m-cache', label: 'Cache 命中' },
+    { flag: 'metricDelta', chkId: 'chk-ov-m-delta', label: '单步增量' },
+    { flag: 'metricEta', chkId: 'chk-ov-m-eta', label: '距压缩水位' },
+    { flag: 'metricCost', chkId: 'chk-ov-m-cost', label: '费用消耗' },
+  ];
+
+  function countDraftEnabledMetrics() {
+    if (!draftOverview.showMetrics) return 0;
+    return OV_METRIC_BINDINGS.reduce((acc, m) => acc + (draftOverview[m.flag] ? 1 : 0), 0);
+  }
+
+  function estimateOverviewHeight(ov) {
+    const metricCount = ov.showMetrics
+      ? OV_METRIC_BINDINGS.reduce((acc, m) => acc + (ov[m.flag] ? 1 : 0), 0)
+      : 0;
+    let total = 14;
+    let visibleBlocks = 0;
+    for (const k of ov.order) {
+      const mod = OV_MODULE_BINDINGS.find((m) => m.key === k);
+      if (!mod || !ov[mod.flag]) continue;
+      if (k === 'metrics') {
+        if (metricCount === 0) continue;
+        total += metricCount === 4 ? 108 : 58;
+      } else {
+        total += mod.estH;
+      }
+      visibleBlocks++;
+    }
+    if (visibleBlocks > 1) total += (visibleBlocks - 1) * 5;
+    return { total, visibleBlocks, metricCount };
+  }
+
+  function syncOverviewLayoutControlsFromDraft() {
+    for (const mod of OV_MODULE_BINDINGS) {
+      const el = $(mod.chkId);
+      if (el) el.checked = Boolean(draftOverview[mod.flag]);
+    }
+    const metricsOn = Boolean(draftOverview.showMetrics);
+    for (const m of OV_METRIC_BINDINGS) {
+      const el = $(m.chkId);
+      if (el) {
+        el.checked = Boolean(draftOverview[m.flag]);
+        el.disabled = !metricsOn;
+        el.closest('.ov-check-pill')?.classList.toggle('is-disabled', !metricsOn);
+      }
+    }
+    const isCompactPreset =
+      draftOverview.showHero &&
+      draftOverview.showCompact &&
+      draftOverview.showQuota &&
+      draftOverview.showMetrics &&
+      draftOverview.metricCache &&
+      draftOverview.metricDelta &&
+      !draftOverview.metricEta &&
+      draftOverview.metricCost &&
+      draftOverview.showSpeed &&
+      draftOverview.showChart;
+    const isAllPreset =
+      draftOverview.showHero &&
+      draftOverview.showCompact &&
+      draftOverview.showQuota &&
+      draftOverview.showMetrics &&
+      draftOverview.metricCache &&
+      draftOverview.metricDelta &&
+      draftOverview.metricEta &&
+      draftOverview.metricCost &&
+      draftOverview.showSpeed &&
+      draftOverview.showChart;
+    const isMinimalPreset =
+      draftOverview.showHero &&
+      draftOverview.showCompact &&
+      draftOverview.showQuota &&
+      !draftOverview.showMetrics &&
+      !draftOverview.showSpeed &&
+      !draftOverview.showChart;
+    document.querySelectorAll('#ov-layout-presets .chip').forEach((c) => {
+      const p = c.dataset.ovPreset;
+      c.classList.toggle(
+        'active',
+        (p === 'compact' && isCompactPreset) ||
+          (p === 'all' && isAllPreset) ||
+          (p === 'minimal' && isMinimalPreset),
+      );
+    });
+  }
+
+  function buildPreviewSnippetHtml(key) {
+    const rep = currentData?.report;
+    const qi = currentQuotaInfo || currentData?.quotaInfo;
+    if (key === 'hero') {
+      const pct = rep?.hasData ? `${rep.modelPercent.toFixed(1)}%` : '50.3%';
+      const ratio = rep?.hasData
+        ? `${formatTokens(rep.usedTokens)}/${formatWindowBadge(rep.modelLimit)}`
+        : '264K/512K';
+      return `<div class="ov-pv-mini-bars"><span class="ov-pv-pill">占用 ${escapeHtml(pct)}</span><span class="ov-pv-pill">${escapeHtml(ratio)}</span></div>`;
+    }
+    if (key === 'compact') {
+      return `<div class="ov-pv-mini-bars"><span class="ov-pv-pill">🚀 一键接力</span><span class="ov-pv-pill">/compact</span></div>`;
+    }
+    if (key === 'quota') {
+      const g = qi?.groups?.[0];
+      const five = g?.fiveHour;
+      const wk = g?.weekly;
+      const t5 = five ? (five.disabled ? '5h 锁定' : `5h ${formatBucketPct(five.remainingPct)}`) : '5h 86%';
+      const tw = wk ? `周 ${formatBucketPct(wk.remainingPct)}` : '周 48%';
+      return `<div class="ov-pv-mini-bars"><span class="ov-pv-pill">${escapeHtml(t5)}</span><span class="ov-pv-pill">${escapeHtml(tw)}</span></div>`;
+    }
+    if (key === 'metrics') {
+      const pills = [];
+      if (draftOverview.metricCache) {
+        pills.push(`命中 ${rep?.hasData ? `${Math.round(rep.cacheHitRate)}%` : '99%'}`);
+      }
+      if (draftOverview.metricDelta) {
+        const d = rep?.latest ? `${rep.latest.delta >= 0 ? '+' : ''}${formatTokens(rep.latest.delta)}` : '+775';
+        pills.push(`增量 ${d}`);
+      }
+      if (draftOverview.metricEta) {
+        const eta =
+          rep?.estCallsToCritical === 0
+            ? '已达'
+            : typeof rep?.estCallsToCritical === 'number'
+              ? `~${rep.estCallsToCritical}次`
+              : '~43次';
+        pills.push(`水位 ${eta}`);
+      }
+      if (draftOverview.metricCost) {
+        pills.push(rep?.hasData ? formatUsd(rep.totalCostUsd) : '$2.10');
+      }
+      if (pills.length === 0) {
+        return `<div class="ov-pv-snippet">未勾选任何指标细项</div>`;
+      }
+      return `<div class="ov-pv-mini-bars">${pills
+        .map((p) => `<span class="ov-pv-pill">${escapeHtml(p)}</span>`)
+        .join('')}</div>`;
+    }
+    if (key === 'speed') {
+      const sp = rep?.speed?.hasSpeed ? `${rep.speed.avgTps} t/s` : '207 t/s';
+      return `<div class="ov-pv-snippet">输出速率 ${escapeHtml(sp)}</div>`;
+    }
+    if (key === 'chart') {
+      const cnt = rep?.callCount ?? 0;
+      return `<div class="ov-pv-mini-bars"><span class="ov-pv-pill">📈 上下文 / 费用曲线 (${cnt}次)</span></div>`;
+    }
+    return '';
+  }
+
+  function swapDraftOverviewOrder(keyA, keyB) {
+    if (!keyA || !keyB || keyA === keyB) return false;
+    const idxA = draftOverview.order.indexOf(keyA);
+    const idxB = draftOverview.order.indexOf(keyB);
+    if (idxA < 0 || idxB < 0) return false;
+    const next = [...draftOverview.order];
+    [next[idxA], next[idxB]] = [next[idxB], next[idxA]];
+    draftOverview.order = next;
+    overviewLayoutDirty = true;
+    settingsDirty = true;
+    return true;
+  }
+
+  function renderOverviewLayoutPreview() {
+    const shell = $('ov-layout-preview');
+    const metaEl = $('ov-preview-meta');
+    if (!shell) return;
+
+    const visibleKeys = draftOverview.order.filter((k) => {
+      const mod = OV_MODULE_BINDINGS.find((m) => m.key === k);
+      if (!mod || !draftOverview[mod.flag]) return false;
+      if (k === 'metrics' && countDraftEnabledMetrics() === 0) return false;
+      return true;
+    });
+
+    const est = estimateOverviewHeight(draftOverview);
+    if (metaEl) {
+      metaEl.classList.toggle('warn', est.total > 760);
+      const scrollNote = est.total <= 760 ? '一屏免滚' : '偏高可能微滚';
+      const dirtyTag = overviewLayoutDirty ? ' · 未保存' : '';
+      metaEl.textContent = `${visibleKeys.length} 项 · 预估 ~${est.total}px (${scrollNote})${dirtyTag}`;
+    }
+
+    if (visibleKeys.length === 0) {
+      shell.innerHTML = `<div class="ov-pv-empty">当前未勾选任何展示模块，请至少勾选一项。</div>`;
+      return;
+    }
+
+    shell.innerHTML = visibleKeys
+      .map((k, idx) => {
+        const mod = OV_MODULE_BINDINGS.find((m) => m.key === k);
+        const isFirst = idx === 0;
+        const isLast = idx === visibleKeys.length - 1;
+        return `
+          <div class="ov-pv-item" data-preview-key="${escapeHtml(k)}">
+            <span class="ov-pv-grip" title="按住上下拖动调整位置">⋮⋮</span>
+            <div class="ov-pv-body">
+              <div class="ov-pv-top">
+                <span class="ov-pv-label">${escapeHtml(mod?.label || k)}</span>
+              </div>
+              ${buildPreviewSnippetHtml(k)}
+            </div>
+            <div class="ov-pv-actions">
+              <button type="button" class="ov-pv-move" data-move-key="${escapeHtml(k)}" data-move-dir="-1" title="上移" ${isFirst ? 'disabled' : ''}>↑</button>
+              <button type="button" class="ov-pv-move" data-move-key="${escapeHtml(k)}" data-move-dir="1" title="下移" ${isLast ? 'disabled' : ''}>↓</button>
+            </div>
+          </div>
+        `;
+      })
+      .join('');
+
+    shell.querySelectorAll('.ov-pv-move').forEach((btn) => {
+      btn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        const key = btn.getAttribute('data-move-key');
+        const dir = Number(btn.getAttribute('data-move-dir'));
+        const visIdx = visibleKeys.indexOf(key);
+        const targetKey = visibleKeys[visIdx + dir];
+        if (swapDraftOverviewOrder(key, targetKey)) {
+          renderOverviewLayoutPreview();
+        }
+      });
+    });
+
+    // Pointer-based drag-and-drop reordering inside preview shell
+    shell.querySelectorAll('.ov-pv-item').forEach((itemEl) => {
+      itemEl.addEventListener('pointerdown', (ev) => {
+        if (ev.button !== 0 || ev.target.closest('.ov-pv-move')) return;
+        const dragKey = itemEl.getAttribute('data-preview-key');
+        if (!dragKey) return;
+        let active = false;
+        const startY = ev.clientY;
+        try {
+          itemEl.setPointerCapture(ev.pointerId);
+        } catch {}
+
+        const onMove = (moveEv) => {
+          if (!active) {
+            if (Math.abs(moveEv.clientY - startY) < 4) return;
+            active = true;
+            itemEl.classList.add('is-dragging');
+          }
+          const siblings = [...shell.querySelectorAll('.ov-pv-item')];
+          for (const sib of siblings) {
+            const sibKey = sib.getAttribute('data-preview-key');
+            if (!sibKey || sibKey === dragKey) continue;
+            const rect = sib.getBoundingClientRect();
+            const midY = rect.top + rect.height / 2;
+            const curIdx = draftOverview.order.indexOf(dragKey);
+            const sibIdx = draftOverview.order.indexOf(sibKey);
+            const movingUpPast = curIdx > sibIdx && moveEv.clientY < midY;
+            const movingDownPast = curIdx < sibIdx && moveEv.clientY > midY;
+            if (movingUpPast || movingDownPast) {
+              swapDraftOverviewOrder(dragKey, sibKey);
+              // Reorder DOM nodes in place to preserve pointer capture during drag
+              if (movingUpPast) {
+                shell.insertBefore(itemEl, sib);
+              } else {
+                shell.insertBefore(sib, itemEl);
+              }
+              break;
+            }
+          }
+        };
+
+        const onEnd = () => {
+          itemEl.removeEventListener('pointermove', onMove);
+          itemEl.removeEventListener('pointerup', onEnd);
+          itemEl.removeEventListener('pointercancel', onEnd);
+          if (active) {
+            itemEl.classList.remove('is-dragging');
+            renderOverviewLayoutPreview();
+          }
+        };
+
+        itemEl.addEventListener('pointermove', onMove);
+        itemEl.addEventListener('pointerup', onEnd);
+        itemEl.addEventListener('pointercancel', onEnd);
+      });
+    });
+  }
+
+  for (const mod of OV_MODULE_BINDINGS) {
+    $(mod.chkId)?.addEventListener('change', (ev) => {
+      draftOverview[mod.flag] = Boolean(ev.target.checked);
+      overviewLayoutDirty = true;
+      settingsDirty = true;
+      syncOverviewLayoutControlsFromDraft();
+      renderOverviewLayoutPreview();
+    });
+  }
+
+  for (const m of OV_METRIC_BINDINGS) {
+    $(m.chkId)?.addEventListener('change', (ev) => {
+      draftOverview[m.flag] = Boolean(ev.target.checked);
+      overviewLayoutDirty = true;
+      settingsDirty = true;
+      syncOverviewLayoutControlsFromDraft();
+      renderOverviewLayoutPreview();
+    });
+  }
+
+  document.querySelectorAll('#ov-layout-presets .chip').forEach((chip) => {
+    chip.addEventListener('click', () => {
+      const p = chip.dataset.ovPreset;
+      if (p === 'compact') {
+        draftOverview = { ...draftOverview, ...DEFAULT_OVERVIEW_CFG, order: [...draftOverview.order] };
+      } else if (p === 'all') {
+        draftOverview = {
+          ...draftOverview,
+          showHero: true,
+          showCompact: true,
+          showQuota: true,
+          showMetrics: true,
+          metricCache: true,
+          metricDelta: true,
+          metricEta: true,
+          metricCost: true,
+          showSpeed: true,
+          showChart: true,
+        };
+      } else if (p === 'minimal') {
+        draftOverview = {
+          ...draftOverview,
+          showHero: true,
+          showCompact: true,
+          showQuota: true,
+          showMetrics: false,
+          showSpeed: false,
+          showChart: false,
+        };
+      }
+      overviewLayoutDirty = true;
+      settingsDirty = true;
+      syncOverviewLayoutControlsFromDraft();
+      renderOverviewLayoutPreview();
+    });
+  });
+
+  $('btn-reset-overview-layout')?.addEventListener('click', () => {
+    draftOverview = { ...DEFAULT_OVERVIEW_CFG, order: [...DEFAULT_OV_ORDER] };
+    overviewLayoutDirty = true;
+    settingsDirty = true;
+    syncOverviewLayoutControlsFromDraft();
+    renderOverviewLayoutPreview();
+    persistSettings({
+      overview: draftOverview,
+      quota: { enabled: draftOverview.showQuota },
+    });
+  });
+
+  $('btn-save-overview-layout')?.addEventListener('click', () => {
+    persistSettings({
+      overview: draftOverview,
+      quota: { enabled: draftOverview.showQuota },
+    });
+  });
+
+  async function installAgyFromUi(btn) {
+    if (agyInstalling) return;
+    agyInstalling = true;
+    const prevText = btn?.textContent || '';
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = '正在安装 agy CLI（跟随代理）…';
+    }
+    if ($('btn-install-agy') && $('btn-install-agy') !== btn) {
+      $('btn-install-agy').disabled = true;
+    }
+    showToast('正在通过当前代理下载安装官方 agy CLI…');
+    try {
+      const res = await window.sidecar.fetch('/api/quota/install-agy', {
+        method: 'POST',
+        body: JSON.stringify({
+          targetDir: currentQuotaInfo?.defaultInstallDir || '',
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok || !json.ok) {
+        throw new Error(json.error || `HTTP ${res.status}`);
+      }
+      agyInstalling = false;
+      currentQuotaInfo = json.quotaInfo || currentQuotaInfo;
+      lastEtag = '';
+      await poll(true);
+      if (json.quotaInfo?.error) {
+        showToast(`已装至 ${json.agyPath}；${json.quotaInfo.error}`);
+      } else {
+        showToast(`agy CLI 已装好 (${json.agyPath}) 并同步额度！`);
+      }
+    } catch (err) {
+      agyInstalling = false;
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = prevText || '⬇ 一键安装官方 agy CLI';
+      }
+      if ($('btn-install-agy')) {
+        $('btn-install-agy').disabled = false;
+      }
+      showToast(`安装失败: ${err.message}`);
+    }
+  }
+
+  $('btn-install-agy')?.addEventListener('click', () => installAgyFromUi($('btn-install-agy')));
+
   const dirtyIds = [
     'chk-working-cap',
     'input-cap-k',
     'input-cooldown',
     'chk-session-pill',
     'chk-notify-agent',
+    'input-quota-interval',
+    'input-quota-agy-path',
     'chk-ho-users',
     'chk-ho-files',
     'chk-ho-cmds',
@@ -1287,6 +2050,12 @@
       chatBarMode: activeModeBtn ? activeModeBtn.dataset.mode : 'every-turn',
       showSessionStartPill: $('chk-session-pill').checked,
       notifyAgentOnCritical: $('chk-notify-agent').checked,
+      quota: {
+        enabled: draftOverview.showQuota,
+        refreshIntervalSec: Number($('input-quota-interval')?.value) || 60,
+        agyPath: $('input-quota-agy-path')?.value?.trim() || '',
+      },
+      overview: draftOverview,
       handoff: {
         includeUserMessages: $('chk-ho-users').checked,
         includeModifiedFiles: $('chk-ho-files').checked,
@@ -2383,7 +3152,7 @@
 
   function renderUpdateState(info, fallbackVer) {
     if (info) latestUpdateMeta = info;
-    const curVer = info?.currentVersion || fallbackVer || '1.5.1';
+    const curVer = info?.currentVersion || fallbackVer || '1.6.0';
     const pillEl = $('upd-version-pill');
     const dotEl = $('tab-settings-dot');
     const statusEl = $('upd-status-text');
@@ -2600,12 +3369,54 @@
     }
   }
 
+  $('btn-refresh-quota')?.addEventListener('click', async () => {
+    const btn = $('btn-refresh-quota');
+    if (quotaRefreshing) return;
+    quotaRefreshing = true;
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = '刷新中…';
+    }
+    renderQuotaCard(currentQuotaInfo, currentData?.report?.model?.modelId || '');
+    try {
+      const res = await window.sidecar.fetch('/api/quota?force=1', { method: 'GET' });
+      const json = await res.json();
+      if (!res.ok || !json.ok) {
+        throw new Error(json.error || `HTTP ${res.status}`);
+      }
+      quotaRefreshing = false;
+      renderQuotaCard(json.quotaInfo, currentData?.report?.model?.modelId || '');
+      lastEtag = '';
+      if (json.quotaInfo?.error) {
+        showToast(`刷新失败: ${json.quotaInfo.error}`);
+      } else {
+        showToast('已同步最新 5 小时与周额度');
+      }
+      poll(false);
+    } catch (err) {
+      quotaRefreshing = false;
+      renderQuotaCard(currentQuotaInfo, currentData?.report?.model?.modelId || '');
+      showToast(`刷新额度失败: ${err.message}`);
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = '↻ 刷新';
+      }
+    }
+  });
+
   poll(true);
   loadHandoffPreview();
   setInterval(() => {
     if (!document.hidden) poll(false);
   }, 1500);
+  setInterval(() => {
+    if (!document.hidden) updateQuotaCountdowns();
+  }, 10000);
   document.addEventListener('visibilitychange', () => {
-    if (!document.hidden) poll(false);
+    if (!document.hidden) {
+      updateQuotaCountdowns();
+      poll(false);
+    }
   });
 })();
