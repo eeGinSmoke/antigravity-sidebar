@@ -322,54 +322,71 @@
 
       <!-- CODEX TAB -->
       <section id="tab-codex" class="tab-pane">
-        <div id="codex-empty" class="card empty-card">
-          <div class="empty-icon">◈</div>
-          <div class="empty-title">当前会话未调用过 Codex MCP</div>
-          <div class="empty-desc">
-            本会话还没有通过 <code>codex-bridge</code> 调用过 Codex。一旦触发 <code>codex_run</code> / <code>codex_reply</code> / <code>codex_start_async</code>，这里会自动关联并展示各个 Codex 会话的完整对话记录。
-          </div>
-          <button class="btn ghost small" id="btn-refresh-codex-empty">刷新检查</button>
-        </div>
-
-        <div id="codex-body" class="stack hidden">
-          <!-- Session Selector Card -->
-          <div class="card codex-list-card">
-            <div class="card-head codex-card-head">
-              <div class="codex-head-left">
-                <span class="card-title">本会话调用的 Codex</span>
-                <span class="card-sub" id="codex-summary-meta">0 个会话</span>
+        <div class="stack">
+          <!-- Real-Time GPT / Codex Quota Card -->
+          <div class="card quota-card codex-quota-card" id="codex-quota-card">
+            <div class="quota-card-head">
+              <div class="quota-head-left">
+                <span class="quota-card-title">📊 GPT 额度</span>
+                <span class="codex-plan-pill hidden" id="codex-plan-pill">Plus</span>
+                <span class="quota-sync-pill" id="codex-quota-sync-pill">检测中</span>
               </div>
-              <div class="codex-head-actions">
-                <button class="link-btn hidden" id="btn-toggle-codex-list">收起列表</button>
-                <button class="link-btn" id="btn-refresh-codex">刷新</button>
-              </div>
+              <button class="link-btn" id="btn-refresh-codex-quota" title="立即调用 codex app-server 刷新 GPT 额度（0 Token 消耗）">↻ 刷新</button>
             </div>
-            <div id="codex-session-list" class="codex-session-list"></div>
+            <div class="quota-groups" id="codex-quota-groups">
+              <div class="quota-empty-msg">正在检测 Codex CLI 并同步 GPT 额度…</div>
+            </div>
           </div>
 
-          <!-- Selected Session Transcript Card -->
-          <div class="card codex-detail-card hidden" id="codex-detail-card">
-            <div class="codex-detail-head">
-              <div class="codex-detail-title-row">
-                <span class="codex-status-pill" id="codex-detail-status">已完成</span>
-                <code class="codex-id-code" id="codex-detail-id">--</code>
-                <span class="codex-model-pill hidden" id="codex-detail-model"></span>
-              </div>
-              <div class="codex-detail-meta" id="codex-detail-meta"></div>
-              <div class="codex-detail-toolbar">
-                <div class="chart-tabs" id="codex-filter-tabs" role="tablist" aria-label="消息过滤">
-                  <button class="chart-tab active" role="tab" aria-selected="true" data-codex-filter="all">全部对话</button>
-                  <button class="chart-tab" role="tab" aria-selected="false" data-codex-filter="qa">仅问答</button>
-                  <button class="chart-tab" role="tab" aria-selected="false" data-codex-filter="tools">展开工具</button>
+          <div id="codex-empty" class="card empty-card">
+            <div class="empty-icon">◈</div>
+            <div class="empty-title">当前会话未调用过 Codex MCP</div>
+            <div class="empty-desc">
+              本会话还没有通过 <code>codex-bridge</code> 调用过 Codex。一旦触发 <code>codex_run</code> / <code>codex_reply</code> / <code>codex_start_async</code>，这里会自动关联并展示各个 Codex 会话的完整对话记录。
+            </div>
+            <button class="btn ghost small" id="btn-refresh-codex-empty">刷新检查</button>
+          </div>
+
+          <div id="codex-body" class="stack hidden">
+            <!-- Session Selector Card -->
+            <div class="card codex-list-card">
+              <div class="card-head codex-card-head">
+                <div class="codex-head-left">
+                  <span class="card-title">本会话调用的 Codex</span>
+                  <span class="card-sub" id="codex-summary-meta">0 个会话</span>
                 </div>
-                <div class="codex-tool-btns">
-                  <button class="link-btn" id="btn-copy-codex-id" title="复制 Codex Session ID">复制 ID</button>
-                  <button class="link-btn" id="btn-copy-codex-md" title="复制整段对话为 Markdown">复制对话</button>
+                <div class="codex-head-actions">
+                  <button class="link-btn hidden" id="btn-toggle-codex-list">收起列表</button>
+                  <button class="link-btn" id="btn-refresh-codex">刷新</button>
                 </div>
               </div>
+              <div id="codex-session-list" class="codex-session-list"></div>
             </div>
 
-            <div id="codex-timeline" class="codex-timeline"></div>
+            <!-- Selected Session Transcript Card -->
+            <div class="card codex-detail-card hidden" id="codex-detail-card">
+              <div class="codex-detail-head">
+                <div class="codex-detail-title-row">
+                  <span class="codex-status-pill" id="codex-detail-status">已完成</span>
+                  <code class="codex-id-code" id="codex-detail-id">--</code>
+                  <span class="codex-model-pill hidden" id="codex-detail-model"></span>
+                </div>
+                <div class="codex-detail-meta" id="codex-detail-meta"></div>
+                <div class="codex-detail-toolbar">
+                  <div class="chart-tabs" id="codex-filter-tabs" role="tablist" aria-label="消息过滤">
+                    <button class="chart-tab active" role="tab" aria-selected="true" data-codex-filter="all">全部对话</button>
+                    <button class="chart-tab" role="tab" aria-selected="false" data-codex-filter="qa">仅问答</button>
+                    <button class="chart-tab" role="tab" aria-selected="false" data-codex-filter="tools">展开工具</button>
+                  </div>
+                  <div class="codex-tool-btns">
+                    <button class="link-btn" id="btn-copy-codex-id" title="复制 Codex Session ID">复制 ID</button>
+                    <button class="link-btn" id="btn-copy-codex-md" title="复制整段对话为 Markdown">复制对话</button>
+                  </div>
+                </div>
+              </div>
+
+              <div id="codex-timeline" class="codex-timeline"></div>
+            </div>
           </div>
         </div>
       </section>
@@ -695,15 +712,28 @@
             <div class="compact-actions hidden" id="quota-install-row">
               <button type="button" class="btn primary small" id="btn-install-agy">⬇ 一键安装官方 agy CLI</button>
             </div>
+
+            <hr class="card-divider" />
+
+            <div class="card-head" style="margin-bottom:4px">
+              <span class="card-title">GPT / Codex 额度数据源（Codex CLI）</span>
+              <span class="calls-pill" id="set-codex-cli-pill">检测中</span>
+            </div>
+            <div class="hint-text">通过本机 <code>codex app-server</code> 与本地会话日志同步 5h / 周额度（0 Token 消耗），展示在「Codex」标签页顶部。</div>
+            <div class="form-group" style="margin-top:6px;margin-bottom:4px">
+              <label class="field-label" for="input-quota-codex-path">codex 可执行路径（留空自动检测）</label>
+              <input type="text" id="input-quota-codex-path" class="text-input" placeholder="例如 D:\nodejs\node_global\codex.cmd" />
+            </div>
+            <div class="hint-text" id="set-codex-path-hint">正在检测本机 codex 路径…</div>
           </div>
 
           <!-- Plugin Version & GitHub Updater Card -->
           <div class="card" id="updater-card">
             <div class="card-head">
               <span class="card-title">版本与 GitHub 更新</span>
-              <span class="calls-pill" id="upd-version-pill">v1.6.0</span>
+              <span class="calls-pill" id="upd-version-pill">v1.7.0</span>
             </div>
-            <div class="upd-status-line" id="upd-status-text">当前 v1.6.0 · 点击检查是否有新版本（更新自动保留个人 data 配置）</div>
+            <div class="upd-status-line" id="upd-status-text">当前 v1.7.0 · 点击检查是否有新版本（更新自动保留个人 data 配置）</div>
             <div class="compact-actions">
               <button class="btn ghost small" id="btn-check-update">🔍 检查更新</button>
               <button class="btn primary small hidden" id="btn-apply-update">⬇ 一键升级</button>

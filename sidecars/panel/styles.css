@@ -2704,6 +2704,40 @@ input[type="range"] {
   word-break: break-word;
 }
 
+.codex-quota-card {
+  padding: 7px 9px;
+}
+
+.codex-plan-pill {
+  font-size: 9px;
+  font-weight: 700;
+  padding: 0 5px;
+  line-height: 14px;
+  border-radius: 999px;
+  color: var(--cm-sky);
+  background: color-mix(in srgb, var(--cm-sky) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--cm-sky) 34%, transparent);
+  white-space: nowrap;
+  text-transform: uppercase;
+  letter-spacing: 0.02em;
+}
+
+.codex-quota-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 9.5px;
+  color: var(--cm-muted);
+  padding: 0 2px;
+  flex-wrap: wrap;
+}
+
+.codex-quota-credit {
+  color: var(--cm-emerald);
+  font-weight: 600;
+}
+
 @media (max-width: 264px) {
   .quota-row-pool {
     flex: 0 0 38px;

@@ -1,8 +1,8 @@
 {
   "name": "context-monitor",
   "displayName": "Context Monitor",
-  "version": "1.6.0",
-  "description": "实时监控 Antigravity 会话上下文占用、Prompt Cache 命中率与官方 5 小时/周剩余额度，支持监控栏拖拽定制与实时预览、24h/7天/30天/全部历史统计与测速、一键防失忆接力、Codex MCP 查看及 GitHub 在线更新。",
+  "version": "1.7.0",
+  "description": "实时监控 Antigravity 会话上下文占用、Prompt Cache 命中率、Gemini/Claude 与 GPT/Codex 官方 5 小时/周剩余额度，支持监控栏拖拽定制与实时预览、24h/7天/30天/全部历史统计与测速、一键防失忆接力、Codex MCP 查看及 GitHub 在线更新。",
   "homepage": "https://github.com/eeGinSmoke/antigravity-sidebar",
   "repository": {
     "type": "git",

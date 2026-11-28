@@ -21,6 +21,8 @@
   let currentQuotaInfo = null;
   let quotaRefreshing = false;
   let agyInstalling = false;
+  let currentCodexQuotaInfo = null;
+  let codexQuotaRefreshing = false;
 
   const DEFAULT_OV_ORDER = ['hero', 'compact', 'quota', 'metrics', 'speed', 'chart'];
   const DEFAULT_OVERVIEW_CFG = {
@@ -176,6 +178,9 @@
     }
     if (name === 'codex') {
       loadCodexSessions(false);
+      if (!currentCodexQuotaInfo || currentCodexQuotaInfo.stale) {
+        loadCodexQuota(false);
+      }
     }
     if (name === 'handoff' || name === 'settings') {
       loadHandoffPreview();
@@ -645,6 +650,72 @@
     return 'is-normal';
   }
 
+  function buildQuotaGroupRowsHtml(groups, { activeModelId = '', quotaKind = 'agy' } = {}) {
+    const nowMs = Date.now();
+    return groups
+      .map((g) => {
+        const active = quotaKind === 'codex' ? g.limitId === 'codex' || groups.length === 1 : isQuotaGroupActive(g, activeModelId);
+        const rawBuckets = Array.isArray(g.buckets) ? g.buckets : [];
+        const sortedBuckets = [...rawBuckets].sort((a, b) => {
+          const order = { '5h': 0, weekly: 1 };
+          return (order[a.window] ?? 9) - (order[b.window] ?? 9);
+        });
+        const poolShort =
+          quotaKind === 'codex'
+            ? g.shortName || 'GPT'
+            : /claude|gpt/i.test(g.name)
+              ? 'Claude'
+              : /gemini/i.test(g.name)
+                ? 'Gemini'
+                : g.shortName || g.name;
+        const slotsHtml = sortedBuckets
+          .map((b) => {
+            const cls = getBucketLevelClass(b);
+            const tag = b.window === '5h' ? '5h' : b.window === 'weekly' ? '周' : b.name;
+            const valText = b.disabled ? '锁定' : formatBucketPct(b.remainingPct);
+            const barWidth = b.disabled
+              ? '0%'
+              : `${Math.min(100, Math.max(0, Number(b.remainingPct ?? 0))).toFixed(1)}%`;
+            const resetShort = b.disabled
+              ? '随周重置'
+              : b.resetAtMs
+                ? formatQuotaCountdown(b.resetAtMs, nowMs, true)
+                : '--';
+            const fullClock = b.resetAtMs ? formatResetClock(b.resetAtMs) : '';
+            const extraUsed = typeof b.usedPct === 'number' ? `（已用 ${formatBucketPct(b.usedPct)}）` : '';
+            const slotTitle = b.disabled
+              ? b.description || '周额度耗尽，5小时额度暂停'
+              : `${b.window === '5h' ? '5小时额度' : '周额度'}剩余 ${valText}${extraUsed}${fullClock ? ` · 刷新于 ${fullClock}` : ''}${b.description ? `\n${b.description}` : ''}`;
+            return `
+              <div class="quota-slot ${cls}" title="${escapeHtml(slotTitle.trim())}">
+                <div class="quota-slot-line">
+                  <span class="quota-slot-main">
+                    <span class="quota-slot-tag">${escapeHtml(tag)}</span>
+                    <span class="quota-slot-pct">${escapeHtml(valText)}</span>
+                  </span>
+                  <span class="quota-slot-reset" data-quota-reset="${b.resetAtMs || ''}" data-quota-kind="${escapeHtml(quotaKind)}" data-quota-disabled="${b.disabled ? '1' : '0'}">${escapeHtml(resetShort)}</span>
+                </div>
+                <div class="quota-bar-track">
+                  <div class="quota-bar-fill" style="width:${barWidth}"></div>
+                </div>
+              </div>
+            `;
+          })
+          .join('');
+
+        return `
+          <div class="quota-row ${active ? 'is-active' : ''}" title="${escapeHtml(g.description || g.name)}">
+            <span class="quota-row-pool">
+              <i class="quota-pool-dot" aria-hidden="true"></i>
+              <span>${escapeHtml(poolShort)}</span>
+            </span>
+            <div class="quota-row-slots">${slotsHtml}</div>
+          </div>
+        `;
+      })
+      .join('');
+  }
+
   function renderQuotaCard(quotaInfo, activeModelId) {
     const card = $('quota-card');
     if (!card) return;
@@ -712,79 +783,99 @@
       return bb - aa;
     });
 
-    const nowMs = Date.now();
-    const groupsHtml = groups
-      .map((g) => {
-        const active = isQuotaGroupActive(g, activeModelId);
-        const rawBuckets = Array.isArray(g.buckets) ? g.buckets : [];
-        const sortedBuckets = [...rawBuckets].sort((a, b) => {
-          const order = { '5h': 0, weekly: 1 };
-          return (order[a.window] ?? 9) - (order[b.window] ?? 9);
-        });
-        const poolShort = /claude|gpt/i.test(g.name)
-          ? 'Claude'
-          : /gemini/i.test(g.name)
-            ? 'Gemini'
-            : g.shortName || g.name;
-        const slotsHtml = sortedBuckets
-          .map((b) => {
-            const cls = getBucketLevelClass(b);
-            const tag = b.window === '5h' ? '5h' : b.window === 'weekly' ? '周' : b.name;
-            const valText = b.disabled ? '锁定' : formatBucketPct(b.remainingPct);
-            const barWidth = b.disabled
-              ? '0%'
-              : `${Math.min(100, Math.max(0, Number(b.remainingPct ?? 0))).toFixed(1)}%`;
-            const resetShort = b.disabled
-              ? '随周重置'
-              : b.resetAtMs
-                ? formatQuotaCountdown(b.resetAtMs, nowMs, true)
-                : '--';
-            const fullClock = b.resetAtMs ? formatResetClock(b.resetAtMs) : '';
-            const slotTitle = b.disabled
-              ? b.description || '周额度耗尽，5小时额度暂停'
-              : `${b.window === '5h' ? '5小时额度' : '周额度'}剩余 ${valText}${fullClock ? ` · 刷新于 ${fullClock}` : ''}\n${b.description || ''}`;
-            return `
-              <div class="quota-slot ${cls}" title="${escapeHtml(slotTitle.trim())}">
-                <div class="quota-slot-line">
-                  <span class="quota-slot-main">
-                    <span class="quota-slot-tag">${escapeHtml(tag)}</span>
-                    <span class="quota-slot-pct">${escapeHtml(valText)}</span>
-                  </span>
-                  <span class="quota-slot-reset" data-quota-reset="${b.resetAtMs || ''}" data-quota-disabled="${b.disabled ? '1' : '0'}">${escapeHtml(resetShort)}</span>
-                </div>
-                <div class="quota-bar-track">
-                  <div class="quota-bar-fill" style="width:${barWidth}"></div>
-                </div>
-              </div>
-            `;
-          })
-          .join('');
-
-        return `
-          <div class="quota-row ${active ? 'is-active' : ''}" title="${escapeHtml(g.description || g.name)}">
-            <span class="quota-row-pool">
-              <i class="quota-pool-dot" aria-hidden="true"></i>
-              <span>${escapeHtml(poolShort)}</span>
-            </span>
-            <div class="quota-row-slots">${slotsHtml}</div>
-          </div>
-        `;
-      })
-      .join('');
-
+    const groupsHtml = buildQuotaGroupRowsHtml(groups, { activeModelId, quotaKind: 'agy' });
     const errHtml = qi?.error ? `<div class="quota-err-note">⚠️ ${escapeHtml(qi.error)}</div>` : '';
     groupsEl.innerHTML = `${groupsHtml}${errHtml}`;
+  }
+
+  function renderCodexQuotaCard(codexQuotaInfo) {
+    const card = $('codex-quota-card');
+    if (!card) return;
+    currentCodexQuotaInfo = codexQuotaInfo || currentCodexQuotaInfo;
+    const qi = currentCodexQuotaInfo;
+    if (qi && qi.enabled === false) {
+      card.classList.add('hidden');
+      return;
+    }
+    card.classList.remove('hidden');
+
+    const planPill = $('codex-plan-pill');
+    const pill = $('codex-quota-sync-pill');
+    const groupsEl = $('codex-quota-groups');
+    if (!pill || !groupsEl) return;
+
+    if (planPill) {
+      if (qi?.planType) {
+        planPill.textContent = String(qi.planType);
+        planPill.classList.remove('hidden');
+      } else {
+        planPill.classList.add('hidden');
+      }
+    }
+
+    const isSyncing = codexQuotaRefreshing || Boolean(qi?.loading);
+    pill.classList.remove('live', 'warn');
+    if (isSyncing) {
+      pill.textContent = '同步中…';
+    } else if (qi?.ok && qi.fetchedAt) {
+      const d = new Date(qi.fetchedAt);
+      const pad = (n) => String(n).padStart(2, '0');
+      const hm = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+      if (qi.source === 'rollout') {
+        pill.textContent = `${hm} 会话快照`;
+      } else {
+        pill.textContent = `${hm} 同步`;
+        pill.classList.add('live');
+      }
+    } else if (qi?.error) {
+      pill.textContent = qi.hasCodex ? '待重试' : '缺 CLI';
+      pill.classList.add('warn');
+    } else {
+      pill.textContent = '等待同步';
+    }
+
+    const groups = Array.isArray(qi?.groups) ? [...qi.groups] : [];
+    if (groups.length === 0) {
+      const msg = qi?.error
+        ? qi.error
+        : isSyncing
+          ? '正在调用 codex app-server 读取实时 GPT 额度…'
+          : '等待同步 GPT 额度（点击右上角「↻ 刷新」）';
+      groupsEl.innerHTML = `<div class="quota-empty-msg">${escapeHtml(msg)}</div>`;
+      return;
+    }
+
+    const groupsHtml = buildQuotaGroupRowsHtml(groups, { quotaKind: 'codex' });
+    const footParts = [];
+    if (qi?.resetCreditsCount > 0) {
+      footParts.push(`<span class="codex-quota-credit">🎁 含 ${qi.resetCreditsCount} 次重置券</span>`);
+    }
+    if (qi?.credits?.unlimited) {
+      footParts.push(`<span class="codex-quota-credit">∞ 无限积分</span>`);
+    } else if (qi?.credits?.hasCredits && Number(qi.credits.balance) > 0) {
+      footParts.push(`<span>Credits: $${escapeHtml(qi.credits.balance)}</span>`);
+    }
+    if (qi?.ordinaryUsageAllowed === false) {
+      footParts.push(`<span style="color:var(--cm-rose)">⚠ 当前已触及限流</span>`);
+    }
+    const footHtml =
+      footParts.length > 0 ? `<div class="codex-quota-foot">${footParts.join('')}</div>` : '';
+    const errHtml = qi?.error ? `<div class="quota-err-note">⚠️ ${escapeHtml(qi.error)}</div>` : '';
+    groupsEl.innerHTML = `${groupsHtml}${footHtml}${errHtml}`;
   }
 
   function updateQuotaCountdowns() {
     const nowMs = Date.now();
     let shouldTriggerPoll = false;
-    const fetchedAt = currentQuotaInfo?.fetchedAt || 0;
+    const agyFetchedAt = currentQuotaInfo?.fetchedAt || 0;
+    const codexFetchedAt = currentCodexQuotaInfo?.fetchedAt || 0;
     document.querySelectorAll('[data-quota-reset]').forEach((el) => {
       if (el.getAttribute('data-quota-disabled') === '1') return;
       const ms = Number(el.getAttribute('data-quota-reset'));
       if (!ms || !Number.isFinite(ms)) return;
       el.textContent = formatQuotaCountdown(ms, nowMs, true);
+      const kind = el.getAttribute('data-quota-kind') || 'agy';
+      const fetchedAt = kind === 'codex' ? codexFetchedAt : agyFetchedAt;
       if (nowMs > ms + 2500 && fetchedAt && fetchedAt < ms) {
         shouldTriggerPoll = true;
       }
@@ -1296,6 +1387,9 @@
     if ($('input-quota-agy-path') && document.activeElement !== $('input-quota-agy-path')) {
       $('input-quota-agy-path').value = qc.agyPath || '';
     }
+    if ($('input-quota-codex-path') && document.activeElement !== $('input-quota-codex-path')) {
+      $('input-quota-codex-path').value = qc.codexPath || '';
+    }
     const qi = data.quotaInfo || currentQuotaInfo;
     if ($('set-quota-cli-pill')) {
       $('set-quota-cli-pill').textContent = qi?.hasAgy ? '已就绪' : '未检测到';
@@ -1308,6 +1402,15 @@
     if ($('set-quota-proxy-hint')) {
       const pText = qi?.proxyUrl ? `${qi.proxySource || '自动'} (${qi.proxyUrl})` : '直连（未检测到代理）';
       $('set-quota-proxy-hint').textContent = `代理跟随：${pText}`;
+    }
+    const cqi = data.codexQuotaInfo || currentCodexQuotaInfo;
+    if ($('set-codex-cli-pill')) {
+      $('set-codex-cli-pill').textContent = cqi?.hasCodex ? '已就绪' : '未检测到';
+    }
+    if ($('set-codex-path-hint')) {
+      $('set-codex-path-hint').textContent = cqi?.codexPath
+        ? `当前检测到：${cqi.codexPath}`
+        : '未检测到 codex CLI，可手动填路径或通过本地会话快照兜底展示';
     }
     if ($('quota-install-row')) {
       $('quota-install-row').classList.toggle('hidden', Boolean(qi?.hasAgy));
@@ -1972,6 +2075,7 @@
     'chk-notify-agent',
     'input-quota-interval',
     'input-quota-agy-path',
+    'input-quota-codex-path',
     'chk-ho-users',
     'chk-ho-files',
     'chk-ho-cmds',
@@ -2052,8 +2156,10 @@
       notifyAgentOnCritical: $('chk-notify-agent').checked,
       quota: {
         enabled: draftOverview.showQuota,
+        codexEnabled: true,
         refreshIntervalSec: Number($('input-quota-interval')?.value) || 60,
         agyPath: $('input-quota-agy-path')?.value?.trim() || '',
+        codexPath: $('input-quota-codex-path')?.value?.trim() || '',
       },
       overview: draftOverview,
       handoff: {
@@ -3152,7 +3258,7 @@
 
   function renderUpdateState(info, fallbackVer) {
     if (info) latestUpdateMeta = info;
-    const curVer = info?.currentVersion || fallbackVer || '1.6.0';
+    const curVer = info?.currentVersion || fallbackVer || '1.7.0';
     const pillEl = $('upd-version-pill');
     const dotEl = $('tab-settings-dot');
     const statusEl = $('upd-status-text');
@@ -3357,6 +3463,7 @@
       currentData = data;
       renderOverview(data);
       renderCodexTabBadge(data.codexSummary);
+      renderCodexQuotaCard(data.codexQuotaInfo);
       renderSettings(data, force);
       if (activeTab === 'codex') {
         loadCodexSessions(false);
@@ -3368,6 +3475,49 @@
       // Quiet retry on transient error
     }
   }
+
+  async function loadCodexQuota(force = false) {
+    const btn = $('btn-refresh-codex-quota');
+    if (codexQuotaRefreshing) return;
+    codexQuotaRefreshing = true;
+    if (force && btn) {
+      btn.disabled = true;
+      btn.textContent = '刷新中…';
+    }
+    renderCodexQuotaCard(currentCodexQuotaInfo);
+    try {
+      const qs = force ? '?force=1' : '';
+      const res = await window.sidecar.fetch(`/api/codex/quota${qs}`, { method: 'GET' });
+      const json = await res.json();
+      if (!res.ok || !json.ok) {
+        throw new Error(json.error || `HTTP ${res.status}`);
+      }
+      codexQuotaRefreshing = false;
+      renderCodexQuotaCard(json.codexQuotaInfo);
+      lastEtag = '';
+      if (force) {
+        if (json.codexQuotaInfo?.error) {
+          showToast(`刷新失败: ${json.codexQuotaInfo.error}`);
+        } else {
+          showToast('已同步最新 GPT / Codex 额度');
+        }
+      }
+      poll(false);
+    } catch (err) {
+      codexQuotaRefreshing = false;
+      renderCodexQuotaCard(currentCodexQuotaInfo);
+      if (force) {
+        showToast(`刷新 GPT 额度失败: ${err.message}`);
+      }
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = '↻ 刷新';
+      }
+    }
+  }
+
+  $('btn-refresh-codex-quota')?.addEventListener('click', () => loadCodexQuota(true));
 
   $('btn-refresh-quota')?.addEventListener('click', async () => {
     const btn = $('btn-refresh-quota');

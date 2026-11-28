@@ -44,10 +44,16 @@ import {
   refreshQuota,
   scheduleQuotaRefresh,
 } from '../../lib/quota.mjs';
+import {
+  getCachedCodexQuotaState,
+  refreshCodexQuota,
+  scheduleCodexQuotaRefresh,
+} from '../../lib/codex-quota.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const app = new SidecarApp();
 const lastSeenConvCalls = new Map();
+const lastSeenConvCodex = new Map();
 
 function readStatic(filename, contentType) {
   return new Response(readFileSync(join(__dirname, filename), 'utf-8'), {
@@ -95,10 +101,14 @@ app.api(
     if (!convId || !ID_RE.test(convId)) {
       const updateInfo = getCachedUpdateState(settings);
       const quotaInfo = getCachedQuotaState(settings);
+      const codexQuotaInfo = getCachedCodexQuotaState(settings);
       if (quotaInfo.enabled && quotaInfo.hasAgy && quotaInfo.stale) {
         scheduleQuotaRefresh({ settings, reason: 'stale' });
       }
-      const etag = `no-conv:${settingsSig}:${updateInfo.latestVersion || ''}:${updateInfo.hasUpdate ? 1 : 0}:${quotaInfo.etag}`;
+      if (codexQuotaInfo.enabled && codexQuotaInfo.hasCodex && codexQuotaInfo.stale) {
+        scheduleCodexQuotaRefresh({ settings, reason: 'stale' });
+      }
+      const etag = `no-conv:${settingsSig}:${updateInfo.latestVersion || ''}:${updateInfo.hasUpdate ? 1 : 0}:${quotaInfo.etag}:${codexQuotaInfo.etag}`;
       if (data?.etag === etag) return { unchanged: true, etag };
       return {
         unchanged: false,
@@ -114,6 +124,7 @@ app.api(
         },
         updateInfo,
         quotaInfo,
+        codexQuotaInfo,
         settings,
         catalog: DEFAULT_MODEL_CATALOG,
       };
@@ -157,7 +168,25 @@ app.api(
         scheduleQuotaRefresh({ settings, reason: 'stale' });
       }
     }
-    const etag = `${convId}:${report.etag}:${timings.revision || 0}:${codexData.etag}:${settingsSig}:${updateInfo.latestVersion || ''}:${updateInfo.hasUpdate ? 1 : 0}:${quotaInfo.etag}`;
+
+    const prevCodex = lastSeenConvCodex.get(convId);
+    const curCodexMcpCalls = codexData.totals.totalMcpCalls || 0;
+    const curCodexRunning = codexData.totals.runningCount || 0;
+    lastSeenConvCodex.set(convId, { calls: curCodexMcpCalls, running: curCodexRunning });
+    const codexQuotaInfo = getCachedCodexQuotaState(settings);
+    if (codexQuotaInfo.enabled && codexQuotaInfo.hasCodex) {
+      const codexFinishedOrCalled =
+        prevCodex &&
+        (curCodexMcpCalls > prevCodex.calls ||
+          (prevCodex.running > 0 && curCodexRunning < prevCodex.running));
+      if (codexFinishedOrCalled) {
+        scheduleCodexQuotaRefresh({ settings, reason: 'codex-call' });
+      } else if (codexQuotaInfo.stale) {
+        scheduleCodexQuotaRefresh({ settings, reason: 'stale' });
+      }
+    }
+
+    const etag = `${convId}:${report.etag}:${timings.revision || 0}:${codexData.etag}:${settingsSig}:${updateInfo.latestVersion || ''}:${updateInfo.hasUpdate ? 1 : 0}:${quotaInfo.etag}:${codexQuotaInfo.etag}`;
 
     if (data?.etag && data.etag === etag) {
       return { unchanged: true, etag };
@@ -173,6 +202,7 @@ app.api(
       codexSummary,
       updateInfo,
       quotaInfo,
+      codexQuotaInfo,
       settings,
       catalog: DEFAULT_MODEL_CATALOG,
     };
@@ -196,6 +226,9 @@ app.api(
     const updated = saveSettings(data || {});
     if (updated.quota?.enabled && updated.overview?.showQuota !== false) {
       scheduleQuotaRefresh({ settings: updated, reason: 'settings' });
+    }
+    if (updated.quota?.codexEnabled !== false) {
+      scheduleCodexQuotaRefresh({ settings: updated, reason: 'settings' });
     }
     return { ok: true, settings: updated };
   },
@@ -432,6 +465,24 @@ app.api(
 );
 
 app.api(
+  '/api/codex/quota',
+  async (data) => {
+    const force = data?.force === '1' || data?.force === true;
+    const settings = loadSettings();
+    const codexQuotaInfo = await refreshCodexQuota({
+      settings,
+      force,
+      reason: force ? 'manual' : 'api',
+    });
+    return {
+      ok: true,
+      codexQuotaInfo,
+    };
+  },
+  'GET',
+);
+
+app.api(
   '/api/quota/install-agy',
   async (data) => {
     const settings = loadSettings();
@@ -468,3 +519,4 @@ app.api(
 
 await app.run();
 scheduleQuotaRefresh({ settings: loadSettings(), reason: 'startup' });
+scheduleCodexQuotaRefresh({ settings: loadSettings(), reason: 'startup' });
